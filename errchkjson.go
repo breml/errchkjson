@@ -200,19 +200,13 @@ func (e *errchkjson) handleJSONMarshal(pass *analysis.Pass, ce *ast.CallExpr, fn
 			return
 		}
 
-		isPtr := false
 		if p, ok := t.(*types.Pointer); ok {
 			t = p.Elem()
-			isPtr = true
 		}
 
 		err = e.jsonSafe(t, 0, newSafeState(jf.v2))
 		if jf.v2 && err != nil && safeConstantArgV2(pass, ce, jf, t) {
 			err = nil
-		}
-		if isPtr && !nonNilPointerArg(pass, ce, jf) {
-			// A nil pointer is encoded as null.
-			err = demoteUnsupported(err)
 		}
 		if jf.encoderOpts {
 			// The options of the encoder (e.g. json.WithMarshalers passed to
@@ -280,27 +274,6 @@ func safeConstantArgV2(pass *analysis.Pass, ce *ast.CallExpr, jf jsonFunc, t typ
 		return tv.Value.Kind() == constant.String && utf8.ValidString(constant.StringVal(tv.Value))
 	case b.Info()&types.IsFloat != 0:
 		return true
-	}
-	return false
-}
-
-// nonNilPointerArg reports, if the argument to be encoded of the call ce is a
-// pointer, which is known to be non-nil (e.g. `&v` or `new(T)`).
-func nonNilPointerArg(pass *analysis.Pass, ce *ast.CallExpr, jf jsonFunc) bool {
-	if len(ce.Args) <= jf.argIdx {
-		// Multi-value argument (e.g. json.MarshalWrite(f())).
-		return false
-	}
-	switch arg := ast.Unparen(ce.Args[jf.argIdx]).(type) {
-	case *ast.UnaryExpr:
-		return arg.Op == token.AND
-	case *ast.CallExpr:
-		ident, ok := ast.Unparen(arg.Fun).(*ast.Ident)
-		if !ok {
-			return false
-		}
-		b, ok := pass.TypesInfo.Uses[ident].(*types.Builtin)
-		return ok && b.Name() == "new"
 	}
 	return false
 }
@@ -447,8 +420,10 @@ func (e *errchkjson) jsonSafe(t types.Type, level int, st *safeState) (err error
 
 	case *types.Slice:
 		// nil and empty slices are encoded without considering the element
-		// type.
-		return demoteUnsupported(e.jsonSafe(ut.Elem(), level+1, st))
+		// type. Nevertheless, an unsupported element type is reported as
+		// unsupported, because such a slice is expected to contain elements
+		// at some point, which then fails at runtime.
+		return e.jsonSafe(ut.Elem(), level+1, st)
 
 	case *types.Struct:
 		if st.v2 {
@@ -457,17 +432,16 @@ func (e *errchkjson) jsonSafe(t types.Type, level int, st *safeState) (err error
 		return e.jsonSafeStruct(ut, level, st)
 
 	case *types.Pointer:
-		// A nil pointer is encoded as null.
-		return demoteUnsupported(e.jsonSafe(ut.Elem(), level+1, st))
+		// A nil pointer is encoded as null. As for slices, an unsupported
+		// type behind a pointer is reported as unsupported nevertheless.
+		return e.jsonSafe(ut.Elem(), level+1, st)
 
 	case *types.Map:
 		// nil and empty maps are encoded without considering the key type
-		// (as of Go 1.27 for encoding/json) and the element type.
-		err := demoteUnsupported(jsonSafeMapKey(ut.Key(), st.v2))
-		if err != nil {
-			return err
-		}
-		return demoteUnsupported(e.jsonSafe(ut.Elem(), level+1, st))
+		// (as of Go 1.27 for encoding/json) and the element type. As for
+		// slices, unsupported key or element types are reported as
+		// unsupported nevertheless.
+		return combineErrors(jsonSafeMapKey(ut.Key(), st.v2), e.jsonSafe(ut.Elem(), level+1, st))
 
 	case *types.Chan, *types.Signature:
 		// Types that are not supported for encoding to json:
@@ -482,7 +456,6 @@ func (e *errchkjson) jsonSafe(t types.Type, level int, st *safeState) (err error
 // jsonSafeStruct checks the struct ut according to the rules of encoding/json.
 func (e *errchkjson) jsonSafeStruct(ut *types.Struct, level int, st *safeState) error {
 	exported := 0
-	var firstErr error
 	for i := range ut.NumFields() {
 		err := e.jsonSafeField(ut, i, level, st)
 		if err == nil {
@@ -491,25 +464,9 @@ func (e *errchkjson) jsonSafeStruct(ut *types.Struct, level int, st *safeState) 
 			}
 			continue
 		}
-		if isUnsupported(err) {
-			return err
-		}
-		if firstErr != nil {
-			continue
-		}
 		// For backwards compatibility, the check stops at the first unsafe
-		// field. If the field is unsafe only because nil and empty values
-		// of an unsupported type are encoded without error (e.g. a nil
-		// slice of channels), the remaining fields are checked for
-		// unsupported types, because such a field has been considered as
-		// unsupported before.
-		if !isDemoted(err) {
-			return err
-		}
-		firstErr = err
-	}
-	if firstErr != nil {
-		return firstErr
+		// or unsupported field.
+		return err
 	}
 	if e.reportNoExported && level == 0 && exported == 0 {
 		return newNoexportedError(fmt.Errorf("struct does not export any field"))
@@ -556,11 +513,11 @@ func (e *errchkjson) jsonSafeField(ut *types.Struct, i int, level int, st *safeS
 		tagErr = fmt.Errorf("unsafe struct tag option `%s` on field `%s` found", option, field.Name())
 	}
 
+	// The zero value of a field with the `omitzero` option is omitted
+	// without encoding it (as of Go 1.24). Nevertheless, an unsupported type
+	// is reported as unsupported, because the field is expected to contain
+	// a non-zero value at some point.
 	err := e.jsonSafe(field.Type(), level+1, st)
-	if slices.Contains(options, "omitzero") {
-		// As of Go 1.24, the zero value is omitted without encoding it.
-		err = demoteUnsupported(err)
-	}
 	if isUnsupported(err) {
 		// An unsupported type takes precedence over an unsafe struct tag.
 		return err
@@ -583,7 +540,6 @@ type fieldV2 struct {
 	// always checked and do not take part in the resolution of name
 	// conflicts between fields.
 	weak    bool
-	viaPtr  bool // the field is promoted from an embedded pointer.
 	options map[string]bool
 }
 
@@ -592,7 +548,6 @@ type embeddedV2 struct {
 	t             types.Type
 	ut            *types.Struct
 	path          []int // index path of the embedded field.
-	viaPtr        bool  // the struct is embedded through a pointer.
 	visitChildren bool  // the embedded structs of the struct are considered.
 }
 
@@ -632,16 +587,15 @@ func (e *errchkjson) jsonSafeStructV2(t types.Type, ut *types.Struct, level int,
 				exported++
 			}
 			if embedded != nil {
-				tf, isPtr := embedded, false
+				tf := embedded
 				if p, ok := tf.Underlying().(*types.Pointer); ok {
-					tf, isPtr = p.Elem(), true
+					tf = p.Elem()
 				}
 				if qe.visitChildren {
 					queue = append(queue, embeddedV2{
 						t:             tf,
 						ut:            tf.Underlying().(*types.Struct),
 						path:          path,
-						viaPtr:        qe.viaPtr || isPtr,
 						visitChildren: !seen[tf],
 					})
 				}
@@ -652,7 +606,6 @@ func (e *errchkjson) jsonSafeStructV2(t types.Type, ut *types.Struct, level int,
 				continue
 			}
 			f.path = path
-			f.viaPtr = qe.viaPtr
 			fields = append(fields, *f)
 		}
 		if qi == 0 {
@@ -670,13 +623,11 @@ func (e *errchkjson) jsonSafeStructV2(t types.Type, ut *types.Struct, level int,
 	}
 
 	for _, f := range dominantFieldsV2(fields) {
+		// The zero value of a field with the `omitzero` option is omitted
+		// and fields promoted from a nil embedded pointer are skipped
+		// without encoding them. Nevertheless, an unsupported type is
+		// reported as unsupported (see the handling of slices).
 		err := e.jsonSafe(f.field.Type(), level+1, st)
-		if f.options["omitzero"] || f.viaPtr {
-			// The zero value of a field with the `omitzero` option is
-			// omitted and fields promoted from a nil embedded pointer are
-			// skipped without encoding them.
-			err = demoteUnsupported(err)
-		}
 		if f.options["format"] && isTimeDuration(f.field.Type()) {
 			// encoding/json/v2 of Go 1.26 supports time.Duration with
 			// the `format` option.
@@ -996,17 +947,10 @@ func (d demotedError) Error() string {
 	return d.err.Error()
 }
 
-// isDemoted reports, if err is an unsupported error, which has been turned
-// into an unsafe error.
-func isDemoted(err error) bool {
-	_, ok := err.(demotedError)
-	return ok
-}
-
 // demoteUnsupported turns an unsupported error into an unsafe error. It is
-// used, where encoding only fails for some values of an unsupported type
-// (e.g. a non-empty slice of channels). The versions of a version specific
-// struct definition error are removed as well.
+// used, where the encoding of a type may be changed (e.g. by encoder options)
+// or depends on the version of encoding/json/v2. The versions of a version
+// specific struct definition error are removed as well.
 func demoteUnsupported(err error) error {
 	if isUnsupported(err) {
 		return demotedError{err: err}

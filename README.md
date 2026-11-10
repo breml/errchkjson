@@ -111,15 +111,14 @@ Forbidden basic types:
 * `func`
 * `unsafe.Pointer`
 
-Arrays (of length greater than 0) and structs containing a forbidden type. A forbidden type is
-only forbidden, if it is always encoded. Forbidden types as elements of slices or maps, behind
-pointers (e.g. a struct field of type `*chan int` or a nil pointer passed to `json.Marshal`) or in
-struct fields with the `omitzero` option are unsafe, because nil and empty values are encoded
-without error. A pointer, which is known to be non-nil (e.g. `json.Marshal(&ch)`), is forbidden.
-
-For structs, the first unsafe field is reported. If this field is only unsafe, because nil or empty
-values of a forbidden type are encoded without error (e.g. a field of type `[]chan int`), the
-remaining fields are checked for forbidden types as well.
+Arrays (of length greater than 0), slices, maps, pointers and structs containing a forbidden type,
+as well as maps with a key type, which is neither an integer type, nor a string, nor implements
+`encoding.TextMarshaler` (e.g. `bool`, `float64`, `struct` or pointers).
+Nil and empty values of such types (e.g. a nil `[]chan int`, a nil `*chan int` or a zero value in a
+struct field with the `omitzero` option) are encoded without error. Nevertheless, these types are
+forbidden, because such a value is expected to contain a value of the forbidden type at some point,
+which then fails at runtime. Arrays of length 0 are encoded without considering the element type
+and are therefore not forbidden.
 
 ### Go 1.27 and later
 
@@ -129,10 +128,6 @@ is enabled by default (it can still be disabled with `GOEXPERIMENT=nojsonv2`). T
 `encoding/json` therefore depends on the Go version (and `GOEXPERIMENT`) used to build a program. `errchkjson` can not know this
 and therefore considers a type unsafe, if encoding it can fail with any supported Go version.
 In addition to the above rules, the following is considered unsafe:
-
-* Maps using a key with a type, which is not supported as map key by Go 1.26 and older (e.g. `bool`,
-  `float32`, `float64`, `struct` or pointers), because nil and empty maps are encoded without error
-  as of Go 1.27.
 
 * Types implementing the `MarshalJSONTo(*jsontext.Encoder) error` method (`json.MarshalerTo` of `encoding/json/v2`)
   or the `encoding.TextAppender` interface.
@@ -150,9 +145,9 @@ types are the same as above, with the following differences:
 * `string` (including named string types and string map keys) is unsafe, because `encoding/json/v2`
   returns an error for strings containing invalid UTF-8.
 * `time.Duration` is forbidden, because it has no default representation in `encoding/json/v2`. As
-  for other forbidden types, it is unsafe behind pointers, in slices and maps, as map key, in struct
-  fields with the `omitzero` option or in struct fields with the `format` option (supported by
-  Go 1.26).
+  for other forbidden types, it is forbidden behind pointers, in slices and maps and in struct fields
+  with the `omitzero` option. It is unsafe as map key and in struct fields with the `format` option
+  (supported by Go 1.26).
 * Recursive types (e.g. `type Node struct{ Next *Node }` or `type Tree map[string]Tree`) are unsafe,
   because `encoding/json/v2` returns an error for cyclic values and for values with a nesting depth
   larger than 10000. A struct embedding itself (e.g. `type T struct{ *T }`) is not recursive, because
@@ -167,12 +162,12 @@ types are the same as above, with the following differences:
 * Only the fields, which are encoded by `encoding/json/v2`, are checked. If fields promoted from embedded
   structs use the same JSON object name, `encoding/json/v2` resolves the conflict using the Go embedding
   rules (the less nested field wins, otherwise a field with an explicit JSON name wins, otherwise all
-  of these fields are ignored). Fields promoted from an embedded pointer are unsafe instead of forbidden,
-  because they are not encoded, if the pointer is nil.
+  of these fields are ignored). Fields promoted from an embedded pointer are checked like other fields,
+  although they are not encoded, if the pointer is nil.
 
 The definition of a struct (e.g. its `json` struct tags) is checked, when a value of the struct type is encoded.
 Struct definitions, which are rejected by all supported versions of `encoding/json/v2` (Go 1.26 with
-`GOEXPERIMENT=jsonv2` and Go 1.27 or newer), are forbidden. As for other forbidden types, they are unsafe
+`GOEXPERIMENT=jsonv2` and Go 1.27 or newer), are forbidden. As for other forbidden types, they are forbidden
 behind pointers, in slices and maps or in struct fields with the `omitzero` option. The following struct
 definitions are forbidden:
 

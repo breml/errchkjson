@@ -269,7 +269,7 @@ func JSONv2MarshalUnsafeTypes() {
 	var ad aliasDuration
 	_, _ = json.Marshal(ad) // want "`encoding/json/v2.Marshal` for unsupported type `jsonv2.aliasDuration` found"
 	var pad *aliasDuration
-	_, _ = json.Marshal(pad) // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsupported type `jsonv2.aliasDuration` found"
+	_, _ = json.Marshal(pad) // want "`encoding/json/v2.Marshal` for unsupported type `jsonv2.aliasDuration` found"
 	var mapADInt map[aliasDuration]int
 	_, _ = json.Marshal(mapADInt) // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe type `jsonv2.aliasDuration` as map key found"
 
@@ -311,12 +311,12 @@ func JSONv2MarshalUnsafeTypes() {
 		Deep  map[int][]*time.Duration `json:"deep"`
 	}
 	_, _ = json.Marshal(durations)         // want "`encoding/json/v2.Marshal` for unsupported type `time.Duration` found"
-	_, _ = json.Marshal(durations.Ptr)     // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsupported type `time.Duration` found"
-	_, _ = json.Marshal(durations.Slice)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsupported type `time.Duration` found"
-	_, _ = json.Marshal(durations.Map)     // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsupported type `time.Duration` found"
+	_, _ = json.Marshal(durations.Ptr)     // want "`encoding/json/v2.Marshal` for unsupported type `time.Duration` found"
+	_, _ = json.Marshal(durations.Slice)   // want "`encoding/json/v2.Marshal` for unsupported type `time.Duration` found"
+	_, _ = json.Marshal(durations.Map)     // want "`encoding/json/v2.Marshal` for unsupported type `time.Duration` found"
 	_, _ = json.Marshal(durations.Key)     // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe type `time.Duration` as map key found"
-	_, _ = json.Marshal(durations.Deep)    // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsupported type `time.Duration` found"
-	_, err = json.Marshal(durations.Deep)  // err is checked
+	_, _ = json.Marshal(durations.Deep)    // want "`encoding/json/v2.Marshal` for unsupported type `time.Duration` found"
+	_, err = json.Marshal(durations.Deep)  // want "`encoding/json/v2.Marshal` for unsupported type `time.Duration` found"
 	_, _ = stdjson.Marshal(durations.Deep) // time.Duration is safe with encoding/json
 	_ = err
 
@@ -691,15 +691,16 @@ func JSONv2MarshalInvalidTypes() {
 	_, _ = json.Marshal(unsafePtr) // want "`encoding/json/v2.Marshal` for unsupported type `unsafe.Pointer` found"
 
 	// encoding/json/v2 encodes nil and empty maps without considering the
-	// key type, maps with unsupported key types are therefore unsafe.
+	// key type, maps with unsupported key types are reported as unsupported
+	// nevertheless.
 	var mapBoolStr map[bool]int
-	_, _ = json.Marshal(mapBoolStr)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsupported type `bool` as map key found"
-	_, err = json.Marshal(mapBoolStr) // err is checked
+	_, _ = json.Marshal(mapBoolStr)   // want "`encoding/json/v2.Marshal` for unsupported type `bool` as map key found"
+	_, err = json.Marshal(mapBoolStr) // want "`encoding/json/v2.Marshal` for unsupported type `bool` as map key found"
 	_ = err
 
 	var mapStructInt map[structKey]int
-	_, _ = json.Marshal(mapStructInt)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsupported type `jsonv2.structKey` as map key found"
-	_, err = json.Marshal(mapStructInt) // err is checked
+	_, _ = json.Marshal(mapStructInt)   // want "`encoding/json/v2.Marshal` for unsupported type `jsonv2.structKey` as map key found"
+	_, err = json.Marshal(mapStructInt) // want "`encoding/json/v2.Marshal` for unsupported type `jsonv2.structKey` as map key found"
 	_ = err
 
 	var buf bytes.Buffer
@@ -874,14 +875,14 @@ func JSONv2MarshalPointerMapKey() {
 	_, _ = json.Marshal(mapPtrNamedString) // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe type `\\*jsonv2.namedString` as map key found"
 
 	var mapPtrBool map[*bool]int
-	_, err = json.Marshal(mapPtrBool) // err is checked, nil and empty maps are encoded without error
+	_, err = json.Marshal(mapPtrBool) // err is checked
 	_ = err
 
 	var mapPtrStruct map[*structKey]int
-	_, err = json.Marshal(mapPtrStruct) // err is checked, nil and empty maps are encoded without error
+	_, err = json.Marshal(mapPtrStruct) // err is checked
 	_ = err
 
-	_, err = stdjson.Marshal(mapPtrInt) // err is checked, nil and empty maps are encoded without error as of Go 1.27
+	_, err = stdjson.Marshal(mapPtrInt) // want "`encoding/json.Marshal` for unsupported type `\\*int` as map key found"
 	_ = err
 }
 
@@ -1118,14 +1119,14 @@ func JSONv2MarshalMiscellaneous() {
 	_, _ = json.Marshal(mapPtrByteArrayKey) // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe type `\\*\\[2\\]byte` as map key found"
 
 	var mapNamedByteElemKey map[[2]namedByte]int
-	_, err = json.Marshal(mapNamedByteElemKey) // err is checked, nil and empty maps are encoded without error
+	_, err = json.Marshal(mapNamedByteElemKey) // want "`encoding/json/v2.Marshal` for unsupported type `\\[2\\]jsonv2.namedByte` as map key found"
 	_ = err
 
 	var mapIntArrayKey map[[2]int]int
-	_, err = json.Marshal(mapIntArrayKey) // err is checked, nil and empty maps are encoded without error
+	_, err = json.Marshal(mapIntArrayKey) // want "`encoding/json/v2.Marshal` for unsupported type `\\[2\\]int` as map key found"
 	_ = err
 
-	_, err = stdjson.Marshal(mapByteArrayKey) // err is checked, nil and empty maps are encoded without error as of Go 1.27
+	_, err = stdjson.Marshal(mapByteArrayKey) // want "`encoding/json.Marshal` for unsupported type `\\[2\\]byte` as map key found"
 	_ = err
 
 	// Recursive types, see JSONv2MarshalRecursiveTypes.
@@ -1251,25 +1252,26 @@ func JSONv2MarshalUnsupportedPrecedence() {
 // JSONv2MarshalUnsupportedNotEncoded contains test cases for unsupported
 // types, which are not encoded by encoding/json/v2 for some values (e.g. nil or
 // empty slices and maps, nil pointers or omitted zero values). These types
-// are therefore unsafe instead of unsupported.
+// are reported as unsupported nevertheless, because such values are expected
+// to contain a value of the unsupported type at some point.
 func JSONv2MarshalUnsupportedNotEncoded() {
 	var err error
 
 	var sliceChan []chan int
-	_, _ = json.Marshal(sliceChan)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsupported type `chan int` found"
-	_, err = json.Marshal(sliceChan) // err is checked
+	_, _ = json.Marshal(sliceChan)   // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
+	_, err = json.Marshal(sliceChan) // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
 	_ = err
 
 	var mapChan map[int]chan int
-	_, _ = json.Marshal(mapChan)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsupported type `chan int` found"
-	_, err = json.Marshal(mapChan) // err is checked
+	_, _ = json.Marshal(mapChan)   // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
+	_, err = json.Marshal(mapChan) // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
 	_ = err
 
 	var ptrChanField struct {
 		P *chan int
 	}
-	_, _ = json.Marshal(ptrChanField)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsupported type `chan int` found"
-	_, err = json.Marshal(ptrChanField) // err is checked
+	_, _ = json.Marshal(ptrChanField)   // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
+	_, err = json.Marshal(ptrChanField) // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
 	_ = err
 
 	// Arrays of length 0 are encoded without considering the element type.
@@ -1280,11 +1282,11 @@ func JSONv2MarshalUnsupportedNotEncoded() {
 	var omitzeroFunc struct {
 		F func() `json:",omitzero"`
 	}
-	_, _ = json.Marshal(omitzeroFunc)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsupported type `func\\(\\)` found"
-	_, err = json.Marshal(omitzeroFunc) // err is checked
+	_, _ = json.Marshal(omitzeroFunc)   // want "`encoding/json/v2.Marshal` for unsupported type `func\\(\\)` found"
+	_, err = json.Marshal(omitzeroFunc) // want "`encoding/json/v2.Marshal` for unsupported type `func\\(\\)` found"
 	_ = err
 
-	// Always encoded, therefore unsupported.
+	// Always encoded.
 	var arrayChan [1]chan int
 	_, err = json.Marshal(arrayChan) // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
 	_ = err
@@ -1295,8 +1297,8 @@ func JSONv2MarshalUnsupportedNotEncoded() {
 	_, err = json.Marshal(omitemptyFunc) // want "`encoding/json/v2.Marshal` for unsupported type `func\\(\\)` found"
 	_ = err
 
-	// encoding/json also encodes nil and empty slices without error.
-	_, err = stdjson.Marshal(sliceChan) // err is checked, nil and empty slices are encoded without error
+	// The same applies to encoding/json.
+	_, err = stdjson.Marshal(sliceChan) // want "`encoding/json.Marshal` for unsupported type `chan int` found"
 	_ = err
 }
 
@@ -1579,8 +1581,8 @@ func JSONv2MarshalFieldResolution() {
 	var embedChanPtr struct {
 		*embeddedChan
 	}
-	_, _ = json.Marshal(embedChanPtr)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsupported type `chan int` found"
-	_, err = json.Marshal(embedChanPtr) // err is checked
+	_, _ = json.Marshal(embedChanPtr)   // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
+	_, err = json.Marshal(embedChanPtr) // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
 	_ = err
 
 	var embedChan struct {
@@ -1589,11 +1591,10 @@ func JSONv2MarshalFieldResolution() {
 	_, err = json.Marshal(embedChan) // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
 	_ = err
 
-	// A nil pointer is encoded as null, unless the pointer is known to be
-	// non-nil.
+	// A nil pointer is encoded as null, it is reported nevertheless.
 	var chanPtr *chan int
-	_, _ = json.Marshal(chanPtr)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsupported type `chan int` found"
-	_, err = json.Marshal(chanPtr) // err is checked
+	_, _ = json.Marshal(chanPtr)   // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
+	_, err = json.Marshal(chanPtr) // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
 	_ = err
 
 	ch := make(chan int)
@@ -1603,7 +1604,7 @@ func JSONv2MarshalFieldResolution() {
 	_ = err
 
 	var durationPtr *time.Duration
-	_, err = json.Marshal(durationPtr) // err is checked
+	_, err = json.Marshal(durationPtr) // want "`encoding/json/v2.Marshal` for unsupported type `time.Duration` found"
 	_ = err
 }
 
@@ -1681,13 +1682,13 @@ func JSONv2MarshalAlwaysFailing() {
 	_ = err
 
 	// Behind a pointer, struct definitions rejected by all versions in
-	// combination are unsafe.
+	// combination are unsupported as well.
 	var misspelledPtr *struct {
 		A int `json:"a,Embed"`
 		B int `json:"b,Inline"`
 	}
-	_, _ = json.Marshal(misspelledPtr)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsupported struct definition"
-	_, err = json.Marshal(misspelledPtr) // err is checked
+	_, _ = json.Marshal(misspelledPtr)   // want "`encoding/json/v2.Marshal` for unsupported struct definition"
+	_, err = json.Marshal(misspelledPtr) // want "`encoding/json/v2.Marshal` for unsupported struct definition"
 	_ = err
 
 	// The `unknown` option on an embedded struct is only rejected by
@@ -1707,15 +1708,15 @@ func JSONv2MarshalAlwaysFailing() {
 	_, err = json.Marshal(dashTrailingComma) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `` on field `A` found: malformed option"
 	_ = err
 
-	// Struct definitions rejected by all versions are unsafe behind slices,
-	// pointers and maps, because these struct definitions are only checked,
-	// if a value is encoded.
+	// Struct definitions rejected by all versions are unsupported behind
+	// slices, pointers and maps as well, although these struct definitions
+	// are only checked, if a value is encoded.
 	var sliceDup []struct {
 		A int
 		B int `json:"A"`
 	}
-	_, _ = json.Marshal(sliceDup)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsupported duplicate JSON object name `A` in struct .* found"
-	_, err = json.Marshal(sliceDup) // err is checked
+	_, _ = json.Marshal(sliceDup)   // want "`encoding/json/v2.Marshal` for unsupported duplicate JSON object name `A` in struct .* found"
+	_, err = json.Marshal(sliceDup) // want "`encoding/json/v2.Marshal` for unsupported duplicate JSON object name `A` in struct .* found"
 	_ = err
 }
 
