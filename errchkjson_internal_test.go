@@ -31,18 +31,27 @@ func TestJSONSafeRecursiveTypes(t *testing.T) {
 
 	e := &errchkjson{}
 
-	// For encoding/json, recursive types are considered safe.
-	if err := e.jsonSafe(named[0], 0, newSafeState(false)); err != nil {
-		t.Errorf("jsonSafe() for encoding/json = %v, want nil", err)
+	// Recursive types are unsafe. For encoding/json, T0 is not addressable at
+	// first, but it is once it is reached by a pointer. It is therefore checked
+	// twice and T1 is the first type found to be recursive.
+	tests := []struct {
+		name string
+		v2   bool
+		want string
+	}{
+		{name: "encoding/json", v2: false, want: "unsafe recursive type `example.com/p.T1` found"},
+		{name: "encoding/json/v2", v2: true, want: "unsafe recursive type `example.com/p.T0` found"},
 	}
-
-	// For encoding/json/v2, recursive types are unsafe.
-	err := e.jsonSafe(named[0], 0, newSafeState(true))
-	if want := "unsafe recursive type `example.com/p.T0` found"; err == nil || err.Error() != want {
-		t.Errorf("jsonSafe() for encoding/json/v2 = %v, want %q", err, want)
-	}
-	if isUnsupported(err) {
-		t.Errorf("jsonSafe() for encoding/json/v2 = %v, want unsafe instead of unsupported", err)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := e.jsonSafe(named[0], 0, false, newSafeState(tc.v2))
+			if err == nil || err.Error() != tc.want {
+				t.Errorf("jsonSafe() = %v, want %q", err, tc.want)
+			}
+			if isUnsupported(err) {
+				t.Errorf("jsonSafe() = %v, want unsafe instead of unsupported", err)
+			}
+		})
 	}
 }
 
