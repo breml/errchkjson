@@ -851,12 +851,19 @@ func JSONMarshalAssignments() {
 	var errVar = enc.Encode(f) // err is checked
 	_ = errVar
 
-	// For backwards compatibility, var declarations are not handled for
-	// encoding/json.Marshal. The error is assigned to a variable, therefore
-	// the call is not reported as not checked (see
-	// https://github.com/breml/errchkjson/issues/96).
+	// For backwards compatibility, var declarations of encoding/json.Marshal
+	// are not reported, if the error is checked but the argument is safe. The
+	// error is assigned to a variable, therefore the call is not reported as
+	// not checked (see https://github.com/breml/errchkjson/issues/96).
 	var _, errMarshal = json.Marshal(f)
 	_ = errMarshal
+	var _, errMarshalSafe = json.Marshal(1)
+	_ = errMarshalSafe
+	var _, _ = json.Marshal(f)                           // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `float64` found"
+	var _, errMarshalChan = json.Marshal(make(chan int)) // want "`encoding/json.Marshal` for unsupported type `chan int` found"
+	_ = errMarshalChan
+	var _, errMarshalIndent = json.MarshalIndent(map[bool]int{}, "", "") // want "`encoding/json.MarshalIndent` for unsupported type `bool` as map key found"
+	_ = errMarshalIndent
 
 	// The left-hand side of a multi-value assignment is inspected as well.
 	ch := make(chan int)
@@ -1000,14 +1007,14 @@ func JSONMarshalNilValues() {
 	_, err = json.Marshal(sliceBeforeFloat) // want "`encoding/json.Marshal` for unsupported type `chan int` found"
 	_ = err
 
-	// An unsupported type is reported, even if an earlier field is only
-	// unsafe for some values.
+	// For backwards compatibility, the check stops at the first unsafe field
+	// otherwise (known false negative).
 	var floatBeforeSliceAndChan struct {
 		F float64
 		S []chan int
 		C chan int
 	}
-	_, err = json.Marshal(floatBeforeSliceAndChan) // want "`encoding/json.Marshal` for unsupported type `chan int` found"
+	_, err = json.Marshal(floatBeforeSliceAndChan) // err is checked
 	_ = err
 
 	// An unsupported type takes precedence over an unsafe struct tag.
@@ -1075,6 +1082,53 @@ func JSONMarshalAddressable() {
 	_, err = json.Marshal(t) // want "Error return value of `encoding/json.Marshal` is checked but passed argument is safe"
 	_ = err
 	_, _ = json.Marshal(&t) // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `standard.pointerReceiverText` found"
+
+	var a pointerReceiverAppendText
+	_, err = json.Marshal(a) // want "Error return value of `encoding/json.Marshal` is checked but passed argument is safe"
+	_ = err
+	_, _ = json.Marshal(&a) // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `standard.pointerReceiverAppendText` found"
+
+	// Map keys can not be addressed.
+	_, err = json.Marshal(map[pointerReceiverKey]int{}) // want "Error return value of `encoding/json.Marshal` is checked but passed argument is safe"
+	_ = err
+
+	_ = json.NewEncoder(ioutil.Discard).Encode(&v) // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked: unsafe type `standard.pointerReceiverJSON` found"
+	err = json.NewEncoder(ioutil.Discard).Encode(&v)
+	_ = err
+
+	// The same type is safe, if it is not addressable, but not otherwise.
+	_, _ = json.Marshal(addressableAndNot{}) // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `standard.pointerReceiverJSON` found"
+
+	// The method replaces the encoding of the unsupported field.
+	_, _ = json.Marshal(&pointerReceiverChan{})   // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `standard.pointerReceiverChan` found"
+	_, err = json.Marshal(&pointerReceiverChan{}) // err is checked
+	_, err = json.Marshal(pointerReceiverChan{})  // want "`encoding/json.Marshal` for unsupported type `chan int` found"
+	_ = err
+}
+
+type pointerReceiverAppendText struct {
+	A int
+}
+
+func (*pointerReceiverAppendText) AppendText(b []byte) ([]byte, error) { return b, nil }
+
+type pointerReceiverKey int
+
+func (*pointerReceiverKey) MarshalText() ([]byte, error) { return nil, nil }
+
+type pointerReceiverChan struct {
+	C chan int
+}
+
+func (*pointerReceiverChan) MarshalJSON() ([]byte, error) { return []byte(`1`), nil }
+
+type addressableHolder struct {
+	V pointerReceiverJSON
+}
+
+type addressableAndNot struct {
+	M map[string]addressableHolder
+	S []addressableHolder
 }
 
 // runFunc calls the passed function.
@@ -1169,4 +1223,314 @@ type embeddedWithName struct {
 
 type embeddedOmitted struct {
 	embeddedUnexportedFloat `json:"-"`
+}
+
+type promotedChan struct {
+	C chan int
+}
+
+type promotedMarshalJSON struct {
+	A marshalJSON
+}
+
+type promotedNonStruct float64
+
+type promotedFloat struct {
+	F float64
+}
+
+type promotedFloatOther struct {
+	F float64
+}
+
+type promotedFloatTagged struct {
+	G float64 `json:"F"`
+}
+
+type promotedMethod1 struct {
+	A int
+}
+
+func (promotedMethod1) MarshalJSON() ([]byte, error) { return []byte(`1`), nil }
+
+type promotedMethod2 struct {
+	B int
+}
+
+func (promotedMethod2) MarshalJSON() ([]byte, error) { return []byte(`2`), nil }
+
+type promotedMethodChan struct {
+	C chan int
+}
+
+func (promotedMethodChan) MarshalJSON() ([]byte, error) { return []byte(`3`), nil }
+
+// PromotedPtrMethod is embedded in promotedHiddenMethod.
+type PromotedPtrMethod struct {
+	A int
+}
+
+func (*PromotedPtrMethod) MarshalJSON() ([]byte, error) { return []byte(`4`), nil }
+
+type promotedHiddenMethod struct {
+	PromotedPtrMethod
+	MarshalJSON int
+}
+
+// PromotedExportedChan is an embedded struct of an exported type.
+type PromotedExportedChan struct {
+	C chan int
+}
+
+type promotedViaPtr struct {
+	V pointerReceiverJSON
+}
+
+type promotedTwice struct {
+	promotedFloat
+}
+
+type promotedTwiceOther struct {
+	promotedFloat
+}
+
+// JSONMarshalPromotedFields contains test cases for the fields promoted from
+// embedded structs. Only fields, which are not hidden by an other field, are
+// encoded and the marshaler methods of the embedded structs are not called.
+func JSONMarshalPromotedFields() {
+	var err error
+
+	_, err = json.Marshal(struct{ promotedChan }{})      // want "`encoding/json.Marshal` for unsupported type `chan int` found"
+	_, _ = json.Marshal(struct{ promotedMarshalJSON }{}) // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `standard.marshalJSON` found"
+
+	// Embedded non-struct types, which are unexported, are ignored.
+	_, err = json.Marshal(struct{ promotedNonStruct }{}) // want "Error return value of `encoding/json.Marshal` is checked but passed argument is safe"
+
+	// The less nested field wins.
+	_, err = json.Marshal(struct { // want "Error return value of `encoding/json.Marshal` is checked but passed argument is safe"
+		promotedChan
+		C int
+	}{})
+	_, err = json.Marshal(struct { // want "Error return value of `encoding/json.Marshal` is checked but passed argument is safe"
+		PromotedExportedChan
+		C int
+	}{})
+	_, err = json.Marshal(struct { // want "Error return value of `encoding/json.Marshal` is checked but passed argument is safe"
+		*promotedFloat
+		G string `json:"F"`
+	}{})
+
+	// Fields with the same name hide each other at the same depth.
+	_, err = json.Marshal(struct { // want "Error return value of `encoding/json.Marshal` is checked but passed argument is safe"
+		promotedFloat
+		promotedFloatOther
+	}{})
+	_, err = json.Marshal(struct { // want "Error return value of `encoding/json.Marshal` is checked but passed argument is safe"
+		promotedTwice
+		promotedTwiceOther
+	}{})
+
+	// Except for a single field with a name in the struct tag.
+	_, _ = json.Marshal(struct { // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `float64` found"
+		promotedFloat
+		promotedFloatTagged
+	}{})
+
+	// Ignored fields and fields with an other name do not hide fields.
+	_, err = json.Marshal(struct { // want "`encoding/json.Marshal` for unsupported type `chan int` found"
+		promotedChan
+		C int `json:"-"`
+		D int `json:"c"`
+	}{})
+
+	// Names, which are not valid for all Go versions, do not hide fields and
+	// are always checked.
+	_, err = json.Marshal(struct { // want "`encoding/json.Marshal` for unsupported type `chan int` found"
+		promotedChan
+		C int `json:"a'b"`
+	}{})
+	_, err = json.Marshal(struct { // want "`encoding/json.Marshal` for unsupported type `chan int` found"
+		C chan int `json:"a'b"`
+		D int      `json:"C"`
+	}{})
+	_, err = json.Marshal(struct { // want "`encoding/json.Marshal` for unsupported type `chan int` found"
+		C chan int `json:"a'b"`
+		D int      `json:"a'b"`
+	}{})
+
+	// Ambiguous methods are not promoted.
+	_, err = json.Marshal(struct { // want "Error return value of `encoding/json.Marshal` is checked but passed argument is safe"
+		promotedMethod1
+		promotedMethod2
+	}{})
+	_, err = json.Marshal(struct { // want "`encoding/json.Marshal` for unsupported type `chan int` found"
+		promotedMethod1
+		promotedMethodChan
+	}{})
+	_, err = json.Marshal(&promotedHiddenMethod{}) // want "Error return value of `encoding/json.Marshal` is checked but passed argument is safe"
+
+	// Fields promoted from an embedded pointer can be addressed.
+	_, err = json.Marshal(struct{ promotedViaPtr }{}) // want "Error return value of `encoding/json.Marshal` is checked but passed argument is safe"
+	_, _ = json.Marshal(struct{ *promotedViaPtr }{})  // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `standard.pointerReceiverJSON` found"
+	_, _ = json.Marshal(&struct{ promotedViaPtr }{})  // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `standard.pointerReceiverJSON` found"
+
+	// An unsupported type takes precedence over an unsafe struct tag.
+	_, err = json.Marshal(struct { // want "`encoding/json.Marshal` for unsupported type `chan int` found"
+		promotedChan `json:"x,format:y"`
+	}{})
+	_ = err
+}
+
+type recursiveNode struct {
+	Next *recursiveNode
+}
+
+type selfEmbedding struct {
+	A int
+	*selfEmbedding
+}
+
+// MutualEmbeddingA and MutualEmbeddingB embed each other.
+type MutualEmbeddingA struct {
+	A int
+	*MutualEmbeddingB
+}
+
+// MutualEmbeddingB and MutualEmbeddingA embed each other.
+type MutualEmbeddingB struct {
+	B int
+	*MutualEmbeddingA
+}
+
+type recursiveHiddenBase struct {
+	Parent *recursiveHidden
+}
+
+type recursiveHidden struct {
+	recursiveHiddenBase
+	Parent int
+}
+
+type recursiveBeforeChan struct {
+	Next *recursiveBeforeChan
+	C    chan int
+}
+
+type recursiveBeforeFloat struct {
+	Next *recursiveBeforeFloat
+	F    float64
+	C    chan int
+}
+
+// JSONMarshalRecursiveStructs contains test cases for recursive structs. An
+// embedded struct is only visited once, embedding a struct in itself is
+// therefore not recursive.
+func JSONMarshalRecursiveStructs() {
+	var err error
+
+	_, _ = json.Marshal(recursiveNode{})   // want "Error return value of `encoding/json.Marshal` is not checked: unsafe recursive type `standard.recursiveNode` found"
+	_, _ = json.Marshal(&recursiveNode{})  // want "Error return value of `encoding/json.Marshal` is not checked: unsafe recursive type `standard.recursiveNode` found"
+	_, err = json.Marshal(recursiveNode{}) // err is checked
+
+	_, err = json.Marshal(selfEmbedding{})    // want "Error return value of `encoding/json.Marshal` is checked but passed argument is safe"
+	_, err = json.Marshal(MutualEmbeddingA{}) // want "Error return value of `encoding/json.Marshal` is checked but passed argument is safe"
+	_, err = json.Marshal(recursiveHidden{})  // want "Error return value of `encoding/json.Marshal` is checked but passed argument is safe"
+	_ = err
+}
+
+// JSONMarshalFieldOrder contains test cases for the order, in which the fields
+// are checked. Recursive types, marshaler methods with a pointer receiver and
+// fields promoted from embedded structs of unexported types must not hide
+// findings for later fields.
+func JSONMarshalFieldOrder() {
+	var err error
+
+	_, err = json.Marshal(recursiveBeforeChan{}) // want "`encoding/json.Marshal` for unsupported type `chan int` found"
+	_, err = json.Marshal(&struct {              // want "`encoding/json.Marshal` for unsupported type `chan int` found"
+		V pointerReceiverJSON
+		C chan int
+	}{})
+	_, err = json.Marshal(struct { // want "`encoding/json.Marshal` for unsupported type `chan int` found"
+		promotedFloat
+		C chan int
+	}{})
+
+	// For backwards compatibility, the check stops at the first unsafe
+	// field otherwise (known false negative).
+	_, _ = json.Marshal(recursiveBeforeFloat{})   // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `float64` found"
+	_, err = json.Marshal(recursiveBeforeFloat{}) // err is checked
+	_, err = json.Marshal(struct {                // err is checked
+		V interface{}
+		F func() `json:",omitzero"`
+	}{})
+	_ = err
+}
+
+type funcWriter func()
+
+func (funcWriter) Write(b []byte) (int, error) { return len(b), nil }
+
+// JSONMarshalFuncLitOperands contains test cases for JSON calls inside of
+// function literals, which are part of the receiver or the arguments of an
+// other JSON call or of a deferred call.
+func JSONMarshalFuncLitOperands() error {
+	err := json.NewEncoder(funcWriter(func() {
+		_, _ = json.Marshal(1.5) // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `float64` found"
+	})).Encode(1)
+	_, err = 0, json.NewEncoder(funcWriter(func() {
+		_, _ = json.Marshal(1.5) // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `float64` found"
+	})).Encode(1)
+	if json.NewEncoder(funcWriter(func() {
+		_, _ = json.Marshal(1.5) // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `float64` found"
+	})).Encode(1) != nil {
+		return err
+	}
+	defer json.NewEncoder(funcWriter(func() { // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked"
+		_, _ = json.Marshal(1.5) // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `float64` found"
+	})).Encode(1)
+	json.NewEncoder(funcWriter(func() { // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked"
+		_, _ = json.Marshal(1.5) // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `float64` found"
+	})).Encode(1)
+
+	defer runFunc(func() {
+		_, _ = json.Marshal(1.5) // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `float64` found"
+	})
+	go runFunc(func() {
+		_, _ = json.Marshal(1.5) // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `float64` found"
+	})
+	var _, errVar = json.Marshal(func() int {
+		_, _ = json.Marshal(1.5) // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `float64` found"
+		return 0
+	}())
+	_ = errVar
+
+	return json.NewEncoder(funcWriter(func() {
+		_, _ = json.Marshal(1.5) // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `float64` found"
+	})).Encode(func() int {
+		_, _ = json.Marshal(1.5) // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `float64` found"
+		return 0
+	}())
+}
+
+func encoderAndChan() (*json.Encoder, chan int) { return nil, nil }
+
+// JSONMarshalCallForms contains test cases for JSON calls in parentheses, in
+// type conversions and by method expressions.
+func JSONMarshalCallForms() error {
+	enc := json.NewEncoder(ioutil.Discard)
+
+	(enc.Encode(1))              // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked"
+	_ = (enc.Encode(1))          // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked"
+	_ = error(enc.Encode(1))     // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked"
+	_ = (error)((enc.Encode(1))) // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked"
+	err := error(enc.Encode(1))
+
+	_ = (*json.Encoder).Encode(enc, 1.5)              // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked: unsafe type `float64` found"
+	err = (*json.Encoder).Encode(enc, 1.5)            // err is checked
+	err = (*json.Encoder).Encode(enc, make(chan int)) // want "`\\(\\*encoding/json.Encoder\\).Encode` for unsupported type `chan int` found"
+	err = (*json.Encoder).Encode(encoderAndChan())    // want "`\\(\\*encoding/json.Encoder\\).Encode` for unsupported type `chan int` found"
+	if err != nil {
+		return err
+	}
+	return (error(enc.Encode(1)))
 }

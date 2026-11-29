@@ -86,7 +86,14 @@ Safe basic types:
 * Pointer type of the above listed basic types
 
 Composed types (struct, map, slice, array) are safe, if the type of the value is
-safe. For structs, only exported fields are relevant. For maps, the key needs to be either an integer type or a string.
+safe. For maps, the key needs to be either an integer type or a string.
+
+For structs, only the fields, which are encoded, are relevant. These are the exported fields, including the
+exported fields promoted from embedded structs (even if the type of the embedded struct is unexported). If multiple
+fields use the same JSON object name, the conflict is resolved using the Go embedding rules (the less nested
+field wins, otherwise a field with an explicit JSON name wins, otherwise all of these fields are ignored).
+Fields, which are handled differently depending on the Go version (e.g. because of a JSON name containing
+quotes), are always checked and do not hide other fields.
 
 ### Unsafe
 
@@ -101,6 +108,14 @@ Unsafe basic types:
 Any composed types (struct, map, slice, array) containing an unsafe basic type.
 
 If a type implements the `json.Marshaler` or `encoding.TextMarshaler` interface (e.g. `json.Number`).
+If the interface is implemented with a pointer receiver (e.g. `func (*T) MarshalJSON() ([]byte, error)`),
+the type is only unsafe, if the value can be addressed, because `encoding/json` does not call the method
+otherwise. Values behind pointers (e.g. `json.Marshal(&v)`) and elements of slices can be addressed, map keys
+and map values can not. Struct fields and elements of arrays can be addressed, if the struct or array can be.
+
+Recursive types (e.g. `type Node struct{ Next *Node }` or `type Tree map[string]Tree`), because encoding
+fails for cyclic values and, as of Go 1.27, for values with a nesting depth larger than 10000. A struct
+embedding itself (e.g. `type T struct{ *T }`) is not recursive, because an embedded struct is only visited once.
 
 ### Forbidden
 
@@ -120,8 +135,9 @@ forbidden, because such a value is expected to contain a value of the forbidden 
 which then fails at runtime. Arrays of length 0 are encoded without considering the element type
 and are therefore not forbidden.
 
-For structs, an unsupported (forbidden) field is reported, even if an earlier field is only unsafe
-for some values. Otherwise, the first unsafe field is reported.
+For structs, the check stops at the first unsafe or forbidden field. Recursive types, marshaler interfaces
+implemented with a pointer receiver and fields promoted from embedded structs of unexported types are an
+exception. They are only considered, if the checked type is safe otherwise.
 
 ### Go 1.27 and later
 
@@ -151,10 +167,6 @@ types are the same as above, with the following differences:
   for other forbidden types, it is forbidden behind pointers, in slices and maps and in struct fields
   with the `omitzero` option. It is unsafe as map key and in struct fields with the `format` option
   (supported by Go 1.26).
-* Recursive types (e.g. `type Node struct{ Next *Node }` or `type Tree map[string]Tree`) are unsafe,
-  because `encoding/json/v2` returns an error for cyclic values and for values with a nesting depth
-  larger than 10000. A struct embedding itself (e.g. `type T struct{ *T }`) is not recursive, because
-  `encoding/json/v2` only visits an embedded struct once.
 * Types, which implement one of the marshaler interfaces with a pointer receiver (e.g. `func (*T) MarshalJSON() ([]byte, error)`),
   are unsafe, even if they are passed by value, because `encoding/json/v2` always calls these methods.
 * Map keys of float types (e.g. `map[float64]string`) are unsafe, because `NaN` and infinite values fail.
@@ -162,10 +174,7 @@ types are the same as above, with the following differences:
   encoded strings.
 * A forbidden type is reported, even if the struct also contains unsafe fields (e.g. `string`), independent
   of the order of the fields.
-* Only the fields, which are encoded by `encoding/json/v2`, are checked. If fields promoted from embedded
-  structs use the same JSON object name, `encoding/json/v2` resolves the conflict using the Go embedding
-  rules (the less nested field wins, otherwise a field with an explicit JSON name wins, otherwise all
-  of these fields are ignored). Fields promoted from an embedded pointer are checked like other fields,
+* The fields, which are encoded, are determined for each supported version of `encoding/json/v2`. Fields promoted from an embedded pointer are checked like other fields,
   although they are not encoded, if the pointer is nil.
 
 The definition of a struct (e.g. its `json` struct tags) is checked, when a value of the struct type is encoded.

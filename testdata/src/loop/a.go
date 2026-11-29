@@ -15,5 +15,5 @@ type schema []entry
 // are unsafe, see https://github.com/breml/errchkjson/issues/94.
 func JSONMarshalStructWithLoop() {
 	var structWithLoop schema
-	_, _ = json.Marshal(structWithLoop) // want "Error return value of `encoding/json.Marshal` is not checked: unsafe recursive type `loop.entry` found"
+	_, _ = json.Marshal(structWithLoop) // want "Error return value of `encoding/json.Marshal` is not checked: unsafe recursive type `loop.schema` found"
 }

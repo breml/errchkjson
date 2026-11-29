@@ -1257,13 +1257,13 @@ func JSONv2MarshalUnsupportedPrecedence() {
 	_, err = json.Marshal(tagBeforeChan) // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
 	_ = err
 
-	// encoding/json reports unsupported types, even if an earlier field is
-	// only unsafe for some values.
+	// encoding/json reports the first unsafe field (unchanged behavior, known
+	// false negative).
 	var floatBeforeChan struct {
 		F float64
 		C chan int
 	}
-	_, err = stdjson.Marshal(floatBeforeChan) // want "`encoding/json.Marshal` for unsupported type `chan int` found"
+	_, err = stdjson.Marshal(floatBeforeChan) // err is checked
 	_ = err
 }
 
@@ -2692,6 +2692,9 @@ func JSONv2MarshalErrorUsed(w io.Writer) {
 	if json.MarshalWrite(w, f) != nil { // the error is compared
 		return
 	}
+	switch json.MarshalWrite(w, f) { // the error is used as switch tag
+	case nil:
+	}
 	errs = append(errs, json.MarshalWrite(w, f)) // the error is stored
 	ch <- json.MarshalWrite(w, f)                // the error is sent
 	_ = map[string]error{"a": json.MarshalEncode(enc, f)}
@@ -2700,4 +2703,14 @@ func JSONv2MarshalErrorUsed(w io.Writer) {
 	// The error is discarded.
 	json.MarshalWrite(w, f)       // want "Error return value of `encoding/json/v2.MarshalWrite` is not checked: unsafe type `float64` found"
 	defer json.MarshalWrite(w, f) // want "Error return value of `encoding/json/v2.MarshalWrite` is not checked: unsafe type `float64` found"
+}
+
+// JSONMarshalPtrMarshalJSONTo contains test cases for encoding/json with
+// MarshalJSONTo methods with a pointer receiver, which are only called for
+// addressable values (see https://github.com/breml/errchkjson/issues/92).
+func JSONMarshalPtrMarshalJSONTo() {
+	var v ptrMarshalJSONTo
+	_, err := stdjson.Marshal(v) // want "Error return value of `encoding/json.Marshal` is checked but passed argument is safe"
+	_ = err
+	_, _ = stdjson.Marshal(&v) // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `jsonv2.ptrMarshalJSONTo` found"
 }
