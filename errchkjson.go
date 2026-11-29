@@ -379,10 +379,20 @@ type safeState struct {
 	versions goVersions
 	// inProgress contains the named types and structs, which are currently
 	// being checked.
-	inProgress map[types.Type]bool
+	inProgress map[inProgressKey]bool
 	// results contains the results of the named types and structs, which
 	// have been checked already.
 	results map[safeResultKey]error
+}
+
+// inProgressKey identifies a named type or a struct, which is currently being
+// checked.
+type inProgressKey struct {
+	t types.Type
+	// addr is set, if the value can be addressed and safeState.compat is set.
+	// Otherwise, reaching a type again is an error, independent of whether the
+	// value can be addressed.
+	addr bool
 }
 
 // safeResultKey identifies the result of checking a named type or a struct,
@@ -399,7 +409,7 @@ type safeResultKey struct {
 func newSafeState(v2 bool) *safeState {
 	st := &safeState{
 		v2:         v2,
-		inProgress: map[types.Type]bool{},
+		inProgress: map[inProgressKey]bool{},
 		results:    map[safeResultKey]error{},
 	}
 	if v2 {
@@ -444,7 +454,12 @@ func (e *errchkjson) jsonSafe(t types.Type, level int, addr bool, st *safeState)
 	// the addressability of a value is therefore only relevant for
 	// encoding/json.
 	addr = addr && !st.v2
-	if st.inProgress[t] {
+	// With st.compat, a type in progress is skipped when it is reached again.
+	// This is only valid, if its addressability is the same, because it
+	// determines, which marshaler methods are called instead of checking the
+	// fields.
+	progressKey := inProgressKey{t: t, addr: addr && st.compat}
+	if st.inProgress[progressKey] {
 		// A type, which is currently being checked, is recursive (e.g.
 		// `type Node struct{ Next *Node }` or `type Tree map[string]Tree`).
 		// Encoding fails for cyclic values and (for encoding/json as of
@@ -464,9 +479,9 @@ func (e *errchkjson) jsonSafe(t types.Type, level int, addr bool, st *safeState)
 	_, isNamed := types.Unalias(t).(*types.Named)
 	_, isStruct := t.Underlying().(*types.Struct)
 	if isNamed || isStruct {
-		st.inProgress[t] = true
+		st.inProgress[progressKey] = true
 		defer func() {
-			delete(st.inProgress, t)
+			delete(st.inProgress, progressKey)
 			// A type is checked only once (for the same versions),
 			// otherwise the check takes exponential time for types
 			// referencing each other.
@@ -478,8 +493,10 @@ func (e *errchkjson) jsonSafe(t types.Type, level int, addr bool, st *safeState)
 			// types in progress are checked completely on their own and are
 			// encoded by the same versions, and a recursive type is never
 			// safe for encoding/json/v2. For encoding/json, the check stops
-			// at the first error, and a recursive type is never safe in the
-			// second pass (see jsonSafeArg).
+			// at the first error. In the first pass, the types in progress
+			// are checked separately for values, which can be addressed, and
+			// values, which can not. In the second pass, a recursive type is
+			// never safe (see jsonSafeArg).
 			st.results[resultKey] = err
 		}()
 	}

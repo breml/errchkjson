@@ -1422,6 +1422,11 @@ type recursiveBeforeFloat struct {
 	C    chan int
 }
 
+type recursiveAddressable struct {
+	F pointerReceiverChan
+	M map[string]recursiveAddressable
+}
+
 // JSONMarshalRecursiveStructs contains test cases for recursive structs. An
 // embedded struct is only visited once, embedding a struct in itself is
 // therefore not recursive.
@@ -1435,6 +1440,11 @@ func JSONMarshalRecursiveStructs() {
 	_, err = json.Marshal(selfEmbedding{})    // want "Error return value of `encoding/json.Marshal` is checked but passed argument is safe"
 	_, err = json.Marshal(MutualEmbeddingA{}) // want "Error return value of `encoding/json.Marshal` is checked but passed argument is safe"
 	_, err = json.Marshal(recursiveHidden{})  // want "Error return value of `encoding/json.Marshal` is checked but passed argument is safe"
+
+	// The argument can be addressed, the map values of the same type can not.
+	// For the map values, the marshaler method of the field is not called.
+	_, err = json.Marshal(&recursiveAddressable{}) // want "`encoding/json.Marshal` for unsupported type `chan int` found"
+	_, err = json.Marshal(recursiveAddressable{})  // want "`encoding/json.Marshal` for unsupported type `chan int` found"
 	_ = err
 }
 
