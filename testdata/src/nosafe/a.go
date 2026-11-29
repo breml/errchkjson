@@ -535,8 +535,8 @@ func JSONMarshalUnsafeTypes() {
 }
 
 // JSONMarshalInvalidTypes contains a multitude of test cases to marshal different combinations of types to JSON,
-// that are invalid and not supported by json.Marshal, that is they will always return an error, if these types used
-// with json.Marshal.
+// that are invalid and not supported by json.Marshal. Most of them will always return an error, if these types are
+// used with json.Marshal, others only fail for some values (e.g. non-empty slices).
 func JSONMarshalInvalidTypes() {
 	var err error
 
@@ -552,6 +552,11 @@ func JSONMarshalInvalidTypes() {
 	_, err = json.Marshal(c128) // want "`encoding/json.Marshal` for unsupported type `complex128` found"
 	_ = err
 
+	// nil and empty slices (and nil pointers) of unsupported types are encoded
+	// without error. The same applies to nil and empty maps with keys of
+	// unsupported types as of Go 1.27. These types are reported as
+	// unsupported nevertheless, because such values are expected to contain
+	// elements at some point, which then fails at runtime.
 	var sliceC64 []complex64
 	_, _ = json.Marshal(sliceC64)   // want "`encoding/json.Marshal` for unsupported type `complex64` found"
 	_, err = json.Marshal(sliceC64) // want "`encoding/json.Marshal` for unsupported type `complex64` found"
