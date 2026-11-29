@@ -337,7 +337,7 @@ func JSONv2MarshalUnsafeTypes() {
 	var quotedName struct {
 		I int `json:"'a,b'"`
 	}
-	_, _ = json.Marshal(quotedName)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe JSON object name `'a` on field `I` found"
+	_, _ = json.Marshal(quotedName)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe JSON object name `'a,b'` on field `I` found"
 	_, err = json.Marshal(quotedName) // err is checked
 	_ = err
 
@@ -349,7 +349,7 @@ func JSONv2MarshalUnsafeTypes() {
 	var quotedNameFormat struct {
 		I int `json:"'a,b',format:foo"`
 	}
-	_, _ = json.Marshal(quotedNameFormat) // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe JSON object name `'a` on field `I` found"
+	_, _ = json.Marshal(quotedNameFormat) // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe JSON object name `'a,b'` on field `I` found"
 
 	var quoteInName struct {
 		I int `json:"a'b,omitempty"`
@@ -1494,6 +1494,82 @@ type embeddedChan struct {
 	C chan int
 }
 
+type aliasDeep struct {
+	F float64
+}
+
+type aliasInner struct {
+	aliasDeep
+}
+
+type aliasOfInner = aliasInner
+
+type aliasOuter struct {
+	aliasInner
+	aliasOfInner
+}
+
+type aliasPtrOuter struct {
+	*aliasInner
+	aliasOfInner
+}
+
+type shadowedInlineInner struct {
+	X chan int `json:",inline"`
+}
+
+type shadowedInlineOuter struct {
+	X int
+	shadowedInlineInner
+}
+
+type shadowedEmbedInner struct {
+	X chan int `json:",embed"`
+}
+
+type shadowedEmbedOuter struct {
+	X int
+	shadowedEmbedInner
+}
+
+type shadowedQuotedInner struct {
+	X chan int `json:"'X'"`
+}
+
+type shadowedQuotedOuter struct {
+	X int
+	shadowedQuotedInner
+}
+
+type shadowedInlineMapInner struct {
+	X map[string]chan int `json:",inline"`
+}
+
+type shadowedInlineMapOuter struct {
+	X int
+	shadowedInlineMapInner
+}
+
+type embeddedChanInner struct {
+	C chan int
+}
+
+type embeddedIntInner struct {
+	X int
+}
+
+type inlineMapChanInner struct {
+	N map[string]chan int `json:",inline"`
+}
+
+type inlineMapChanInner2 struct {
+	N2 map[string]chan int `json:",inline"`
+}
+
+type embedMapChanInner struct {
+	N map[string]chan int `json:",embed"`
+}
+
 // JSONv2MarshalFieldResolution contains test cases for the resolution of the
 // fields, which are encoded by encoding/json/v2, and for the caching of the
 // results of already checked types.
@@ -1606,6 +1682,289 @@ func JSONv2MarshalFieldResolution() {
 	var durationPtr *time.Duration
 	_, err = json.Marshal(durationPtr) // want "`encoding/json/v2.Marshal` for unsupported type `time.Duration` found"
 	_ = err
+
+	// An alias denotes the same type as the aliased type. A struct, which is
+	// embedded by its name and by an alias, is only visited once, its
+	// embedded structs are therefore encoded.
+	var alias aliasOuter
+	_, _ = json.Marshal(alias)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe type `float64` found"
+	_, err = json.Marshal(alias) // err is checked
+	_ = err
+
+	var aliasPtr aliasPtrOuter
+	_, _ = json.Marshal(aliasPtr)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe type `float64` found"
+	_, err = json.Marshal(aliasPtr) // err is checked
+	_ = err
+
+	// Fields with the `inline` option are regular fields as of Go 1.27 and
+	// fields with the `embed` option or a single-quoted name are regular
+	// fields for Go 1.26. If such a field is shadowed by a less nested
+	// field, it is not encoded by this version, an unsupported type is
+	// therefore only unsafe.
+	var shadowedInline shadowedInlineOuter
+	_, _ = json.Marshal(shadowedInline)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe embedded field `X` found: type `chan int` must be a struct, a map with string key or jsontext.Value"
+	_, err = json.Marshal(shadowedInline) // err is checked
+	_ = err
+
+	var shadowedEmbed shadowedEmbedOuter
+	_, _ = json.Marshal(shadowedEmbed)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe embedded field `X` found: type `chan int` must be a struct, a map with string key or jsontext.Value"
+	_, err = json.Marshal(shadowedEmbed) // err is checked
+	_ = err
+
+	var shadowedQuoted shadowedQuotedOuter
+	_, _ = json.Marshal(shadowedQuoted)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe JSON object name `'X'` on field `X` found"
+	_, err = json.Marshal(shadowedQuoted) // err is checked
+	_ = err
+
+	var shadowedInlineMap shadowedInlineMapOuter
+	_, _ = json.Marshal(shadowedInlineMap)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsupported type `chan int` found"
+	_, err = json.Marshal(shadowedInlineMap) // err is checked
+	_ = err
+
+	// Without a name conflict, these fields are rejected or encoded by all
+	// versions.
+	var inlineChan struct {
+		X chan int `json:",inline"`
+	}
+	_, err = json.Marshal(inlineChan) // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
+	_ = err
+
+	var embedOptionChan struct {
+		X chan int `json:",embed"`
+	}
+	_, err = json.Marshal(embedOptionChan) // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
+	_ = err
+
+	var quotedNameChan struct {
+		X chan int `json:"'X'"`
+	}
+	_, err = json.Marshal(quotedNameChan) // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
+	_ = err
+
+	// A name conflict with a field of the same struct is rejected by the
+	// version, for which the field is a regular field.
+	var conflictEmbedChan struct {
+		X chan int `json:",embed"`
+		Y int      `json:"X"`
+	}
+	_, err = json.Marshal(conflictEmbedChan) // want "`encoding/json/v2.Marshal` for unsupported struct definition \\(rejected by all versions of encoding/json/v2\\) found: unsafe embedded field `X` found: type `chan int` must be a struct, a map with string key or jsontext.Value"
+	_ = err
+
+	var conflictInlineChan struct {
+		X chan int `json:",inline"`
+		Y int      `json:"X"`
+	}
+	_, err = json.Marshal(conflictInlineChan) // want "`encoding/json/v2.Marshal` for unsupported struct definition \\(rejected by all versions of encoding/json/v2\\) found: unsafe embedded field `X` found: type `chan int` must be a struct, a map with string key or jsontext.Value"
+	_ = err
+
+	// The fields of a struct with the `inline` option are promoted by
+	// encoding/json/v2 of Go 1.26, the fields of a struct with the `embed`
+	// option as of Go 1.27, while the other version encodes the struct as
+	// regular field. A promoted field can be shadowed by a less nested
+	// field or be ambiguous, an unsupported type of such a field is
+	// therefore only unsafe.
+	var inlineStructShadowed struct {
+		C  int
+		In embeddedChanInner `json:",inline"`
+	}
+	_, _ = json.Marshal(inlineStructShadowed)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsupported type `chan int` found"
+	_, err = json.Marshal(inlineStructShadowed) // err is checked
+	_ = err
+
+	var embedStructShadowed struct {
+		C  int
+		In embeddedChanInner `json:",embed"`
+	}
+	_, _ = json.Marshal(embedStructShadowed)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsupported type `chan int` found"
+	_, err = json.Marshal(embedStructShadowed) // err is checked
+	_ = err
+
+	var inlineStructPtrShadowed struct {
+		C  int
+		In *embeddedChanInner `json:",inline"`
+	}
+	_, _ = json.Marshal(inlineStructPtrShadowed)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsupported type `chan int` found"
+	_, err = json.Marshal(inlineStructPtrShadowed) // err is checked
+	_ = err
+
+	var inlineStructNestedShadowed struct {
+		C  int
+		In struct {
+			embeddedChanInner
+			D int
+		} `json:",inline"`
+	}
+	_, _ = json.Marshal(inlineStructNestedShadowed)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsupported type `chan int` found"
+	_, err = json.Marshal(inlineStructNestedShadowed) // err is checked
+	_ = err
+
+	var inlineStructShadowedByQuoted struct {
+		X  int               `json:"'C'"`
+		In embeddedChanInner `json:",inline"`
+	}
+	_, _ = json.Marshal(inlineStructShadowedByQuoted)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe JSON object name `'C'` on field `X` found"
+	_, err = json.Marshal(inlineStructShadowedByQuoted) // err is checked
+	_ = err
+
+	var inlineStructAmbiguous struct {
+		ambiguousChan1
+		In embeddedIntInner `json:",inline"`
+	}
+	_, _ = json.Marshal(inlineStructAmbiguous)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsupported type `chan int` found"
+	_, err = json.Marshal(inlineStructAmbiguous) // err is checked
+	_ = err
+
+	var embedStructAmbiguous struct {
+		ambiguousChan1
+		In embeddedIntInner `json:",embed"`
+	}
+	_, _ = json.Marshal(embedStructAmbiguous)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsupported type `chan int` found"
+	_, err = json.Marshal(embedStructAmbiguous) // err is checked
+	_ = err
+
+	var inlineStructTwice struct {
+		embeddedChanInner
+		In embeddedChanInner `json:",inline"`
+	}
+	_, _ = json.Marshal(inlineStructTwice)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsupported type `chan int` found"
+	_, err = json.Marshal(inlineStructTwice) // err is checked
+	_ = err
+
+	// A struct with the `embed` and the `inline` option is embedded by all
+	// versions.
+	var embedInlineStructShadowed struct {
+		C  int
+		In embeddedChanInner `json:",embed,inline"`
+	}
+	_, err = json.Marshal(embedInlineStructShadowed) // want "Error return value of `encoding/json/v2.Marshal` is checked but passed argument is safe"
+	_ = err
+
+	// An embedded struct is embedded by all versions, regardless of the
+	// `inline` option.
+	var inlineStructDeepShadowed struct {
+		In struct {
+			C                 int
+			embeddedChanInner `json:",inline"`
+		} `json:",inline"`
+	}
+	_, err = json.Marshal(inlineStructDeepShadowed) // want "Error return value of `encoding/json/v2.Marshal` is checked but passed argument is safe"
+	_ = err
+
+	// Without a name conflict, the promoted field is encoded by all
+	// versions.
+	var inlineStructChan struct {
+		In embeddedChanInner `json:",inline"`
+	}
+	_, err = json.Marshal(inlineStructChan) // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
+	_ = err
+
+	var embedStructChan struct {
+		In embeddedChanInner `json:",embed"`
+	}
+	_, err = json.Marshal(embedStructChan) // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
+	_ = err
+
+	var embedInlineStructChan struct {
+		In embeddedChanInner `json:",embed,inline"`
+	}
+	_, err = json.Marshal(embedInlineStructChan) // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
+	_ = err
+
+	// The definition of a struct with the `inline` or `embed` option is
+	// checked by all versions.
+	var inlineStructUnexportedTag struct {
+		C  int
+		In struct {
+			A int
+			a int `json:"x"`
+		} `json:",inline"`
+	}
+	_, err = json.Marshal(inlineStructUnexportedTag) // want "`encoding/json/v2.Marshal` for unsupported struct tag on unexported field `a` found"
+	_ = err
+
+	var inlineStructDuplicate struct {
+		In struct {
+			A int `json:"x"`
+			B int `json:"x"`
+		} `json:",inline"`
+	}
+	_, err = json.Marshal(inlineStructDuplicate) // want "`encoding/json/v2.Marshal` for unsupported duplicate JSON object name `x` in struct .* found"
+	_ = err
+
+	// Of the embedded maps (`inline` option for Go 1.26, `embed` option as
+	// of Go 1.27), only the one, which exists alone at the shallowest depth,
+	// is encoded.
+	var inlineMapShadowed struct {
+		M map[string]int `json:",inline"`
+		inlineMapChanInner
+	}
+	_, _ = json.Marshal(inlineMapShadowed)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe type `string` as map key found"
+	_, err = json.Marshal(inlineMapShadowed) // err is checked
+	_ = err
+
+	var embedMapShadowed struct {
+		M map[string]int `json:",embed"`
+		embedMapChanInner
+	}
+	_, _ = json.Marshal(embedMapShadowed)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe type `string` as map key found"
+	_, err = json.Marshal(embedMapShadowed) // err is checked
+	_ = err
+
+	var inlineMapAmbiguous struct {
+		inlineMapChanInner
+		inlineMapChanInner2
+	}
+	_, _ = json.Marshal(inlineMapAmbiguous)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsupported type `chan int` found"
+	_, err = json.Marshal(inlineMapAmbiguous) // err is checked
+	_ = err
+
+	var inlineMapDominant struct {
+		inlineMapChanInner
+	}
+	_, err = json.Marshal(inlineMapDominant) // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
+	_ = err
+
+	// A struct, which embeds more than one map or jsontext.Value, is
+	// rejected by the versions, which embed the fields.
+	var twoInlineMaps struct {
+		A map[string]int `json:",inline"`
+		B map[string]int `json:",inline"`
+	}
+	_, _ = json.Marshal(twoInlineMaps)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe type `string` as map key found"
+	_, err = json.Marshal(twoInlineMaps) // err is checked
+	_ = err
+
+	var twoInlineMapsChan struct {
+		A map[string]chan int `json:",inline"`
+		B map[string]chan int `json:",inline"`
+	}
+	_, err = json.Marshal(twoInlineMapsChan) // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
+	_ = err
+
+	var twoEmbedInlineMaps struct {
+		A map[string]int `json:",embed,inline"`
+		B map[string]int `json:",embed,inline"`
+	}
+	_, err = json.Marshal(twoEmbedInlineMaps) // want "`encoding/json/v2.Marshal` for unsupported embedded field `B` found: only one map or jsontext.Value can be embedded in struct .*"
+	_ = err
+
+	// Options other than `embed`, `inline` and `unknown` are rejected for
+	// embedded structs by all versions.
+	var embeddedInlineOmitempty struct {
+		inner `json:",inline,omitempty"`
+	}
+	_, err = json.Marshal(embeddedInlineOmitempty) // want "`encoding/json/v2.Marshal` for unsupported embedded field `inner` found: option `omitempty` is not allowed, only `embed` is supported"
+	_ = err
+
+	// An embedded struct with a JSON name and the `inline` option is
+	// rejected by encoding/json/v2 of Go 1.26 and is a regular field as of
+	// Go 1.27.
+	var embeddedNamedInline struct {
+		inner `json:"x,inline"`
+	}
+	_, _ = json.Marshal(embeddedNamedInline)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe embedded field `inner` found: JSON object name `x` is not allowed"
+	_, err = json.Marshal(embeddedNamedInline) // err is checked
+	_ = err
 }
 
 // JSONv2MarshalAlwaysFailing contains test cases for struct definitions,
@@ -1646,7 +2005,7 @@ func JSONv2MarshalAlwaysFailing() {
 	var quotedNameOptions struct {
 		A int `json:"'a,b',omitempty"`
 	}
-	_, _ = json.Marshal(quotedNameOptions)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe JSON object name `'a` on field `A` found"
+	_, _ = json.Marshal(quotedNameOptions)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe JSON object name `'a,b'` on field `A` found"
 	_, err = json.Marshal(quotedNameOptions) // err is checked
 	_ = err
 
@@ -1717,6 +2076,209 @@ func JSONv2MarshalAlwaysFailing() {
 	}
 	_, _ = json.Marshal(sliceDup)   // want "`encoding/json/v2.Marshal` for unsupported duplicate JSON object name `A` in struct .* found"
 	_, err = json.Marshal(sliceDup) // want "`encoding/json/v2.Marshal` for unsupported duplicate JSON object name `A` in struct .* found"
+	_ = err
+
+	// encoding/json/v2 of Go 1.26 supports pointers to time.Duration with the
+	// `format` option as well.
+	var durationPtrFormat struct {
+		D *time.Duration `json:",format:units"`
+	}
+	_, _ = json.Marshal(durationPtrFormat)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe struct tag option `format:units` on field `D` found"
+	_, err = json.Marshal(durationPtrFormat) // err is checked
+	_ = err
+
+	var durationPtrPtrFormat struct {
+		D **time.Duration `json:",format:units"`
+	}
+	_, _ = json.Marshal(durationPtrPtrFormat)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe struct tag option `format:units` on field `D` found"
+	_, err = json.Marshal(durationPtrPtrFormat) // err is checked
+	_ = err
+
+	// Single-quoted options and single-quoted values of the `format` option
+	// may contain commas.
+	var quotedOptionComma struct {
+		A int `json:"a,'x,y'"`
+	}
+	_, _ = json.Marshal(quotedOptionComma)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe struct tag option `'x,y'` on field `A` found: malformed option"
+	_, err = json.Marshal(quotedOptionComma) // err is checked
+	_ = err
+
+	var formatComma struct {
+		T time.Time `json:"t,format:'2006-01-02, 15:04'"`
+	}
+	_, _ = json.Marshal(formatComma)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe struct tag option `format:'2006-01-02, 15:04'` on field `T` found"
+	_, err = json.Marshal(formatComma) // err is checked
+	_ = err
+
+	// A single-quoted string, which is not followed by a comma, is rejected
+	// by all versions.
+	var quotedOptionCommaJunk struct {
+		A int `json:"a,'x,y'z"`
+	}
+	_, err = json.Marshal(quotedOptionCommaJunk) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `'x` on field `A` found: malformed option"
+	_ = err
+
+	var formatCommaJunk struct {
+		T time.Time `json:"t,format:'a,b'z"`
+	}
+	_, err = json.Marshal(formatCommaJunk) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `format:'a` on field `T` found: malformed value for `format`"
+	_ = err
+
+	// Single-quoted strings, which are not terminated or invalid, are
+	// rejected by all versions.
+	var unterminatedOption struct {
+		A int `json:"a,'x,y"`
+	}
+	_, err = json.Marshal(unterminatedOption) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `'x` on field `A` found: malformed option"
+	_ = err
+
+	var unterminatedOptionOnly struct {
+		A int `json:",'x"`
+	}
+	_, err = json.Marshal(unterminatedOptionOnly) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `'x` on field `A` found: malformed option"
+	_ = err
+
+	var quotedOptionJunk struct {
+		A int `json:",'x-'y"`
+	}
+	_, err = json.Marshal(quotedOptionJunk) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `'x-'y` on field `A` found: malformed option"
+	_ = err
+
+	var quotedOptionInvalidEscape struct {
+		A int `json:",'x\\qy'"`
+	}
+	_, err = json.Marshal(quotedOptionInvalidEscape) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `'x\\\\qy'` on field `A` found: malformed option"
+	_ = err
+
+	var unterminatedFormat struct {
+		A int `json:",format:'abc"`
+	}
+	_, err = json.Marshal(unterminatedFormat) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `format:'abc` on field `A` found: malformed value for `format`"
+	_ = err
+
+	var unterminatedName struct {
+		A int `json:"'abc"`
+	}
+	_, err = json.Marshal(unterminatedName) // want "`encoding/json/v2.Marshal` for unsupported JSON object name `'abc` on field `A` found"
+	_ = err
+
+	var quotedNameJunk struct {
+		A int `json:"'a'b"`
+	}
+	_, err = json.Marshal(quotedNameJunk) // want "`encoding/json/v2.Marshal` for unsupported JSON object name `'a'b` on field `A` found"
+	_ = err
+
+	// Valid single-quoted strings with escape sequences are accepted by
+	// encoding/json/v2 of Go 1.26.
+	var quotedOptionEscape struct {
+		A int `json:",'x\\'y'"`
+	}
+	_, _ = json.Marshal(quotedOptionEscape)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe struct tag option `'x\\\\'y'` on field `A` found: malformed option"
+	_, err = json.Marshal(quotedOptionEscape) // err is checked
+	_ = err
+
+	var formatQuotedEmpty struct {
+		A int `json:",format:''"`
+	}
+	_, _ = json.Marshal(formatQuotedEmpty)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe struct tag option `format:''` on field `A` found"
+	_, err = json.Marshal(formatQuotedEmpty) // err is checked
+	_ = err
+
+	// A single-quoted option, which appears more than once, is rejected by
+	// all versions.
+	var quotedOptionDuplicate struct {
+		A int `json:",'x-y','x-y'"`
+	}
+	_, err = json.Marshal(quotedOptionDuplicate) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `'x-y'` on field `A` found: duplicate option"
+	_ = err
+
+	// The `format` option without a valid value or followed by another
+	// option is rejected by all versions.
+	var formatEmptyValue struct {
+		A int `json:",format:"`
+	}
+	_, err = json.Marshal(formatEmptyValue) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `format:` on field `A` found: malformed value for `format`"
+	_ = err
+
+	var formatValueJunk struct {
+		A int `json:",format:x-y"`
+	}
+	_, err = json.Marshal(formatValueJunk) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `format:x-y` on field `A` found: malformed value for `format`"
+	_ = err
+
+	var formatNotLast struct {
+		A int `json:",format:x,omitempty"`
+	}
+	_, err = json.Marshal(formatNotLast) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `omitempty` on field `A` found: the `format` option must be specified last"
+	_ = err
+
+	// The name of a field with a single-quoted name conflicts with the
+	// same name of another field for encoding/json/v2 of Go 1.26.
+	var quotedNameDuplicate struct {
+		A int `json:"'a'"`
+		B int `json:"a"`
+	}
+	_, err = json.Marshal(quotedNameDuplicate) // want "`encoding/json/v2.Marshal` for unsupported struct definition \\(rejected by all versions of encoding/json/v2\\) found: unsafe JSON object name `'a'` on field `A` found"
+	_ = err
+
+	// encoding/json/v2 of Go 1.27 does not reject the `string` option on
+	// types with marshal methods, the methods are called without considering
+	// the option. Such a struct is therefore not rejected by all versions in
+	// combination with a struct tag rejected by Go 1.26.
+	var stringMarshalText struct {
+		A marshalText `json:"a,string"`
+	}
+	_, _ = json.Marshal(stringMarshalText)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe type `jsonv2.marshalText` found"
+	_, err = json.Marshal(stringMarshalText) // err is checked
+	_ = err
+
+	var dashNameAndStringMarshalText struct {
+		A marshalText `json:"-,string"`
+	}
+	_, _ = json.Marshal(dashNameAndStringMarshalText)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe JSON object name `-` on field `A` found"
+	_, err = json.Marshal(dashNameAndStringMarshalText) // err is checked
+	_ = err
+
+	var dashNameAndStringPtrMarshalJSON struct {
+		A ptrMarshalJSON `json:"-,string"`
+	}
+	_, _ = json.Marshal(dashNameAndStringPtrMarshalJSON)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe JSON object name `-` on field `A` found"
+	_, err = json.Marshal(dashNameAndStringPtrMarshalJSON) // err is checked
+	_ = err
+
+	var dashNameAndStringMarshalJSONTo struct {
+		A marshalJSONTo `json:"-,string"`
+	}
+	_, _ = json.Marshal(dashNameAndStringMarshalJSONTo)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe JSON object name `-` on field `A` found"
+	_, err = json.Marshal(dashNameAndStringMarshalJSONTo) // err is checked
+	_ = err
+
+	var dashNameAndStringAppendText struct {
+		A appendText `json:"-,string"`
+	}
+	_, _ = json.Marshal(dashNameAndStringAppendText)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe JSON object name `-` on field `A` found"
+	_, err = json.Marshal(dashNameAndStringAppendText) // err is checked
+	_ = err
+
+	var dashNameAndStringMarshalerPtr struct {
+		A *marshalText `json:"-,string"`
+	}
+	_, _ = json.Marshal(dashNameAndStringMarshalerPtr)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe JSON object name `-` on field `A` found"
+	_, err = json.Marshal(dashNameAndStringMarshalerPtr) // err is checked
+	_ = err
+
+	// The `string` option is rejected for time.Time and interfaces, although
+	// they have marshal methods.
+	var dashNameAndStringTime struct {
+		A time.Time `json:"-,string"`
+	}
+	_, err = json.Marshal(dashNameAndStringTime) // want "`encoding/json/v2.Marshal` for unsupported struct definition \\(rejected by all versions of encoding/json/v2\\) found: unsafe JSON object name `-` on field `A` found"
+	_ = err
+
+	var dashNameAndStringInterface struct {
+		A json.Marshaler `json:"-,string"`
+	}
+	_, err = json.Marshal(dashNameAndStringInterface) // want "`encoding/json/v2.Marshal` for unsupported struct definition \\(rejected by all versions of encoding/json/v2\\) found: unsafe JSON object name `-` on field `A` found"
 	_ = err
 }
 

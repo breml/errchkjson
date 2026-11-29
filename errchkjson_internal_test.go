@@ -35,6 +35,58 @@ func TestParseJSONTag(t *testing.T) {
 	}
 }
 
+func TestParseJSONTagV2(t *testing.T) {
+	tests := []struct {
+		tag         string
+		wantName    string
+		wantOptions []string
+	}{
+		{tag: "", wantName: "", wantOptions: nil},
+		{tag: "name", wantName: "name", wantOptions: nil},
+		{tag: "name,omitempty,string", wantName: "name", wantOptions: []string{"omitempty", "string"}},
+		{tag: "name,", wantName: "name", wantOptions: []string{""}},
+		// Single-quoted options and single-quoted values of the `format`
+		// option may contain commas.
+		{tag: "a,'x,y'", wantName: "a", wantOptions: []string{"'x,y'"}},
+		{tag: "a,'x,y',omitempty", wantName: "a", wantOptions: []string{"'x,y'", "omitempty"}},
+		{tag: "a,omitempty,'x,y'", wantName: "a", wantOptions: []string{"omitempty", "'x,y'"}},
+		{tag: `a,'x\',y'`, wantName: "a", wantOptions: []string{`'x\',y'`}},
+		{tag: "a,'x,y',", wantName: "a", wantOptions: []string{"'x,y'", ""}},
+		{tag: "t,format:'2006-01-02, 15:04'", wantName: "t", wantOptions: []string{"format:'2006-01-02, 15:04'"}},
+		{tag: "t,format:'a,b',omitzero", wantName: "t", wantOptions: []string{"format:'a,b'", "omitzero"}},
+		// Single-quoted strings, which are malformed or not followed by a
+		// comma, are split at the commas.
+		{tag: "a,'x,y", wantName: "a", wantOptions: []string{"'x", "y"}},
+		{tag: "a,'x,y'z", wantName: "a", wantOptions: []string{"'x", "y'z"}},
+		{tag: `a,'\z,y'`, wantName: "a", wantOptions: []string{`'\z`, "y'"}},
+		{tag: "t,format:'a,b'z", wantName: "t", wantOptions: []string{"format:'a", "b'z"}},
+		// Single quotes are only considered at the start of an option or
+		// of the value of the `format` option.
+		{tag: "a,x'y,z'", wantName: "a", wantOptions: []string{"x'y", "z'"}},
+		{tag: "a,case:'x,y'", wantName: "a", wantOptions: []string{"case:'x", "y'"}},
+		// Single-quoted names may contain commas.
+		{tag: "'a,b'", wantName: "'a,b'", wantOptions: nil},
+		{tag: "'a,b',string", wantName: "'a,b'", wantOptions: []string{"string"}},
+		{tag: "'a',string", wantName: "'a'", wantOptions: []string{"string"}},
+		// Single-quoted names, which are malformed or not followed by a
+		// comma, are split at the first comma.
+		{tag: "'a,b", wantName: "'a", wantOptions: []string{"b"}},
+		{tag: "'a,b'c,string", wantName: "'a", wantOptions: []string{"b'c", "string"}},
+		{tag: "'abc", wantName: "'abc", wantOptions: nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.tag, func(t *testing.T) {
+			name, options := parseJSONTagV2(tc.tag)
+			if name != tc.wantName {
+				t.Errorf("parseJSONTagV2(%q) name = %q, want %q", tc.tag, name, tc.wantName)
+			}
+			if !slices.Equal(options, tc.wantOptions) {
+				t.Errorf("parseJSONTagV2(%q) options = %q, want %q", tc.tag, options, tc.wantOptions)
+			}
+		})
+	}
+}
+
 func TestFormatOptionWithValue(t *testing.T) {
 	tests := []struct {
 		tag        string

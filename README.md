@@ -181,8 +181,9 @@ definitions are forbidden:
   given a JSON name (e.g. `json:"name"`) or if their type is unexported.
 * Struct fields with malformed options in the `json` struct tag, e.g. a trailing comma (`json:"name,"`),
   misspelled options (e.g. `omitEmpty`), duplicate options, `case` with a value other than `ignore` or
-  `strict` or `format` without a value. Unknown options are ignored by `encoding/json/v2` and are therefore
-  not reported, unless they appear more than once.
+  `strict`, `format` without a valid value or followed by another option, or single-quoted strings, which
+  are not terminated (e.g. `json:"name,'x"`). Unknown options are ignored by `encoding/json/v2` and are
+  therefore not reported, unless they appear more than once.
 * Embedded structs without a JSON name with options (other than `embed`) or of a type, which implements
   one of the marshaler or unmarshaler interfaces (e.g. `func (*T) UnmarshalJSON([]byte) error`).
 * Embedded structs of unexported types with a JSON name (e.g. ``inner `json:"in"` ``), if their
@@ -195,6 +196,8 @@ forbidden. The following struct definitions are unsafe:
 
 * Struct fields with the `format` option (rejected as of Go 1.27).
 * Struct fields with the `string` option, if the type of the field is not numeric (rejected as of Go 1.27).
+  Types with marshal methods are not affected, because their methods are called without considering the
+  option (except for `time.Time` and interfaces).
 * Struct fields with a single-quoted JSON object name (e.g. `json:"'name'"`, rejected as of Go 1.27) or
   with single-quoted options (e.g. `json:"name,'x y'"`).
 * Struct fields with the JSON object name `-` and options (e.g. `json:"-,omitempty"`, rejected by Go 1.26).
@@ -202,11 +205,18 @@ forbidden. The following struct definitions are unsafe:
   `unknown` options (rejected by Go 1.26).
 * Fields with the `embed` option (or the options `inline` or `unknown`, the predecessors of `embed` in
   Go 1.26), if they have a JSON name or options other than `embed`, if their type is not a struct, a map
-  with a string key or `jsontext.Value`, or if their type (or the map key type) implements one of the
-  marshaler or unmarshaler interfaces.
+  with a string key or `jsontext.Value`, if their type (or the map key type) implements one of the
+  marshaler or unmarshaler interfaces, or if a struct has more than one such field of a map type or
+  `jsontext.Value`.
 * Conflicts of the JSON object name of a field with the `embed`, `inline` or `unknown` option with other
   fields, because these fields are regular fields for one of the versions (e.g. a field
-  ``F T `json:",embed"` `` conflicts with a field using the JSON name `F` for Go 1.26).
+  ``F T `json:",embed"` `` conflicts with a field using the JSON name `F` for Go 1.26). If such a field
+  (or a field with a single-quoted JSON object name) is not encoded by this version, because of a name
+  conflict with a field promoted from another struct, a forbidden type of the field is only unsafe.
+* Forbidden types of fields, which are only encoded by some versions. The fields of a struct with the
+  `inline` option are promoted by Go 1.26, the fields of a struct with the `embed` option as of Go 1.27,
+  the encoded fields are therefore determined for each version (e.g. the field `C` of `In` in
+  ``struct{ C int; In struct{ C chan int } `json:",inline"` }`` is only encoded as of Go 1.27).
 
 Further differences:
 
