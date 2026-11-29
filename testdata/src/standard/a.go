@@ -851,7 +851,19 @@ func JSONMarshalAssignments() {
 	// encoding/json.Marshal (known false positive).
 	var _, errMarshal = json.Marshal(f) // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `float64` found"
 	_ = errMarshal
+
+	// The left-hand side of a multi-value assignment is inspected as well.
+	ch := make(chan int)
+	values := make([]int, 1)
+	values[indexOf(json.Marshal(ch))], n = 1, 2 // want "`encoding/json.Marshal` for unsupported type `chan int` found"
+	values[indexOf(json.Marshal(ch))] = 1       // want "`encoding/json.Marshal` for unsupported type `chan int` found"
+	values[func() int {
+		_, _ = json.Marshal(f) // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `float64` found"
+		return 0
+	}()], err = 1, enc.Encode(f)
 }
+
+func indexOf(_ []byte, _ error) int { return 0 }
 
 type embeddedUnexportedFormat struct {
 	I int

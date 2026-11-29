@@ -1169,7 +1169,19 @@ func JSONv2MarshalAssignments() {
 	_, _ = data, errUnsafe
 
 	var _, _ = json.Marshal(str) // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe type `string` found"
+
+	// The left-hand side of a multi-value assignment is inspected as well.
+	ch := make(chan int)
+	values := make([]int, 1)
+	values[indexOf(json.Marshal(ch))], n = 1, 2 // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
+	values[indexOf(json.Marshal(ch))] = 1       // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
+	values[func() int {
+		_, _ = json.Marshal(str) // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe type `string` found"
+		return 0
+	}()], err = 1, json.MarshalWrite(&buf, str)
 }
+
+func indexOf(_ []byte, _ error) int { return 0 }
 
 type selfPtrKey *selfPtrKey
 
@@ -1695,6 +1707,59 @@ func JSONv2MarshalFieldResolution() {
 	var aliasPtr aliasPtrOuter
 	_, _ = json.Marshal(aliasPtr)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe type `float64` found"
 	_, err = json.Marshal(aliasPtr) // err is checked
+	_ = err
+
+	// Identical unnamed struct types are the same type. Such a struct, which
+	// is embedded by multiple fields, is only visited once, its embedded
+	// structs are therefore encoded.
+	var identicalEmbed struct {
+		A struct{ embeddedChan } `json:",inline,embed"`
+		B struct{ embeddedChan } `json:",inline,embed"`
+	}
+	_, _ = json.Marshal(identicalEmbed)   // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
+	_, err = json.Marshal(identicalEmbed) // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
+	_ = err
+
+	var identicalEmbedPtr struct {
+		A struct{ embeddedChan }  `json:",inline,embed"`
+		B *struct{ embeddedChan } `json:",inline,embed"`
+	}
+	_, err = json.Marshal(identicalEmbedPtr) // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
+	_ = err
+
+	// With the `embed` option only, the fields are regular fields for Go
+	// 1.26, with the `inline` option only, they are regular fields as of Go
+	// 1.27. The channel is encoded by all versions.
+	var identicalEmbedGo127 struct {
+		A struct{ embeddedChan } `json:",embed"`
+		B struct{ embeddedChan } `json:",embed"`
+	}
+	_, err = json.Marshal(identicalEmbedGo127) // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
+	_ = err
+
+	var identicalEmbedGo126 struct {
+		A struct{ embeddedChan } `json:",inline"`
+		B struct{ embeddedChan } `json:",inline"`
+	}
+	_, err = json.Marshal(identicalEmbedGo126) // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
+	_ = err
+
+	// Struct types with different struct tags or field types are not
+	// identical, both are visited and the promoted fields are in conflict.
+	var distinctEmbedTag struct {
+		A struct{ embeddedChan } `json:",inline,embed"`
+		B struct {
+			embeddedChan `json:""`
+		} `json:",inline,embed"`
+	}
+	_, err = json.Marshal(distinctEmbedTag) // want "Error return value of `encoding/json/v2.Marshal` is checked but passed argument is safe"
+	_ = err
+
+	var distinctEmbedPtr struct {
+		A struct{ embeddedChan }  `json:",inline,embed"`
+		B struct{ *embeddedChan } `json:",inline,embed"`
+	}
+	_, err = json.Marshal(distinctEmbedPtr) // want "Error return value of `encoding/json/v2.Marshal` is checked but passed argument is safe"
 	_ = err
 
 	// Fields with the `inline` option are regular fields as of Go 1.27 and

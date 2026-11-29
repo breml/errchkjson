@@ -124,6 +124,13 @@ func (e *errchkjson) inspectAssignment(pass *analysis.Pass, lhs []ast.Expr, rhs 
 			return e.inspect(pass, n)
 		})
 	}
+	// The children of the assignment are not inspected again, the left-hand
+	// side (e.g. an index expression) is therefore inspected here.
+	for _, expr := range lhs {
+		ast.Inspect(expr, func(n ast.Node) bool {
+			return e.inspect(pass, n)
+		})
+	}
 	return false
 }
 
@@ -704,9 +711,12 @@ func (e *errchkjson) jsonSafeStructV2(t types.Type, ut *types.Struct, level int,
 func collectFieldsV2(t types.Type, ut *types.Struct, version goVersions) structFieldsV2 {
 	var c structFieldsV2
 	queue := []embeddedV2{{t: t, ut: ut, visitChildren: true}}
-	// An alias denotes the same type as the aliased type, the visited
-	// structs are therefore tracked without aliases.
-	seen := map[types.Type]bool{types.Unalias(t): true}
+	// encoding/json/v2 tracks the visited structs by their reflect.Type.
+	// Identical types (e.g. an alias and the aliased type or two identical
+	// unnamed struct types) are the same reflect.Type, the visited structs
+	// are therefore tracked by type identity instead of by types.Type.
+	var seen typeutil.Map
+	seen.Set(t, true)
 	for qi := 0; qi < len(queue); qi++ {
 		qe := queue[qi]
 		s := structState{names: map[string]goVersions{}}
@@ -727,16 +737,15 @@ func collectFieldsV2(t types.Type, ut *types.Struct, version goVersions) structF
 			case f.embedded&version != 0:
 				tf := indirectType(f.field.Type())
 				if tut, ok := tf.Underlying().(*types.Struct); ok {
-					key := types.Unalias(tf)
 					if qe.visitChildren {
 						queue = append(queue, embeddedV2{
 							t:             tf,
 							ut:            tut,
 							path:          path,
-							visitChildren: !seen[key],
+							visitChildren: seen.At(tf) == nil,
 						})
 					}
-					seen[key] = true
+					seen.Set(tf, true)
 					continue
 				}
 				// Other types than maps and jsontext.Value can not be
