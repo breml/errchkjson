@@ -2630,3 +2630,29 @@ func JSONv2MarshalVersionSpecificTypes() {
 	_, err = json.Marshal(bothVersions) // err is checked
 	_ = err
 }
+
+type cycleVersionsOuter struct {
+	F *cycleVersionsA `json:",unknown"`
+}
+
+type cycleVersionsA struct {
+	B *cycleVersionsB
+}
+
+type cycleVersionsB struct {
+	A *cycleVersionsA `json:",format:x"`
+}
+
+// JSONv2MarshalRecursiveTypesVersions contains test cases for recursive types,
+// which are not reached the same way by all versions of encoding/json/v2.
+func JSONv2MarshalRecursiveTypesVersions() {
+	// Go 1.26 embeds the fields of cycleVersionsA (and rejects the `unknown`
+	// option on a struct), Go 1.27 encodes the field F as regular field. The
+	// types cycleVersionsA and cycleVersionsB reference each other and are
+	// therefore reached in a different order by the versions. Nevertheless,
+	// the `format` option of cycleVersionsB is found for both versions.
+	var outer cycleVersionsOuter
+	_, _ = json.Marshal(outer)    // want "`encoding/json/v2.Marshal` for unsupported struct tag option `format:x` on field `A` found: invalid value for type `\\*jsonv2.cycleVersionsA`"
+	_, err := json.Marshal(outer) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `format:x` on field `A` found: invalid value for type `\\*jsonv2.cycleVersionsA`"
+	_ = err
+}

@@ -1,9 +1,50 @@
 package errchkjson
 
 import (
+	"fmt"
+	"go/token"
+	"go/types"
 	"slices"
 	"testing"
 )
+
+// TestJSONSafeRecursiveTypes checks types referencing each other. Every type
+// must be checked only once, otherwise the check does not finish in
+// reasonable time (the number of paths through the types grows factorially).
+func TestJSONSafeRecursiveTypes(t *testing.T) {
+	const count = 50
+
+	pkg := types.NewPackage("example.com/p", "p")
+	named := make([]*types.Named, count)
+	for i := range named {
+		named[i] = types.NewNamed(types.NewTypeName(token.NoPos, pkg, fmt.Sprintf("T%d", i), nil), nil, nil)
+	}
+	for i, n := range named {
+		fields := []*types.Var{types.NewField(token.NoPos, pkg, "ID", types.Typ[types.Int], false)}
+		for j, other := range named {
+			if i != j {
+				fields = append(fields, types.NewField(token.NoPos, pkg, fmt.Sprintf("F%d", j), types.NewPointer(other), false))
+			}
+		}
+		n.SetUnderlying(types.NewStruct(fields, nil))
+	}
+
+	e := &errchkjson{}
+
+	// For encoding/json, recursive types are considered safe.
+	if err := e.jsonSafe(named[0], 0, newSafeState(false)); err != nil {
+		t.Errorf("jsonSafe() for encoding/json = %v, want nil", err)
+	}
+
+	// For encoding/json/v2, recursive types are unsafe.
+	err := e.jsonSafe(named[0], 0, newSafeState(true))
+	if want := "unsafe recursive type `example.com/p.T0` found"; err == nil || err.Error() != want {
+		t.Errorf("jsonSafe() for encoding/json/v2 = %v, want %q", err, want)
+	}
+	if isUnsupported(err) {
+		t.Errorf("jsonSafe() for encoding/json/v2 = %v, want unsafe instead of unsupported", err)
+	}
+}
 
 func TestParseJSONTag(t *testing.T) {
 	tests := []struct {

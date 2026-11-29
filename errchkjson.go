@@ -321,24 +321,36 @@ func callArgTypes(pass *analysis.Pass, ce *ast.CallExpr, expandTuple bool) []typ
 type safeState struct {
 	v2 bool // apply the rules of encoding/json/v2.
 
-	// stack contains the named types and structs, which are currently being
-	// checked, with their position in the stack.
-	stack map[types.Type]int
+	// versions is the set of versions of encoding/json/v2, which encode the
+	// type currently being checked: a field of a struct is not encoded by
+	// all versions (see fieldV2), a type is therefore not reached by every
+	// version the same way. For encoding/json, versions is always empty.
+	versions goVersions
+	// inProgress contains the named types and structs, which are currently
+	// being checked.
+	inProgress map[types.Type]bool
 	// results contains the results of the named types and structs, which
 	// have been checked already.
-	results map[types.Type]error
-	// low is the lowest position in the stack of a type, which has been
-	// reached again while it was being checked (recursion).
-	low int
+	results map[safeResultKey]error
+}
+
+// safeResultKey identifies the result of checking a named type or a struct,
+// which is encoded by the given versions of encoding/json/v2.
+type safeResultKey struct {
+	t        types.Type
+	versions goVersions
 }
 
 func newSafeState(v2 bool) *safeState {
-	return &safeState{
-		v2:      v2,
-		stack:   map[types.Type]int{},
-		results: map[types.Type]error{},
-		low:     math.MaxInt,
+	st := &safeState{
+		v2:         v2,
+		inProgress: map[types.Type]bool{},
+		results:    map[safeResultKey]error{},
 	}
+	if v2 {
+		st.versions = allVersions
+	}
+	return st
 }
 
 // jsonSafe checks, if encoding a value of type t to JSON can fail. If
@@ -348,20 +360,20 @@ func newSafeState(v2 bool) *safeState {
 // all values of type t) or any other error (unsafe, encoding fails for some
 // values of type t).
 func (e *errchkjson) jsonSafe(t types.Type, level int, st *safeState) (err error) {
-	if pos, ok := st.stack[t]; ok {
+	if st.inProgress[t] {
 		// A type, which is currently being checked, is recursive (e.g.
 		// `type Node struct{ Next *Node }` or `type Tree map[string]Tree`).
 		// encoding/json/v2 fails for cyclic values and values exceeding the
 		// maximum nesting depth. For encoding/json, recursive types are
 		// considered safe for backwards compatibility (see
 		// https://github.com/breml/errchkjson/issues/94).
-		st.low = min(st.low, pos)
 		if st.v2 {
 			return fmt.Errorf("unsafe recursive type `%s` found", t.String())
 		}
 		return nil
 	}
-	if res, ok := st.results[t]; ok {
+	key := safeResultKey{t: t, versions: st.versions}
+	if res, ok := st.results[key]; ok {
 		return res
 	}
 	// Named types may be recursive without a struct being involved (e.g.
@@ -369,20 +381,22 @@ func (e *errchkjson) jsonSafe(t types.Type, level int, st *safeState) (err error
 	_, isNamed := types.Unalias(t).(*types.Named)
 	_, isStruct := t.Underlying().(*types.Struct)
 	if isNamed || isStruct {
-		pos := len(st.stack)
-		st.stack[t] = pos
-		outerLow := st.low
-		st.low = math.MaxInt
+		st.inProgress[t] = true
 		defer func() {
-			delete(st.stack, t)
-			if st.low >= pos {
-				// The result does not depend on a type further up in the
-				// stack and can therefore be reused.
-				st.results[t] = err
-				st.low = outerLow
-				return
-			}
-			st.low = min(outerLow, st.low)
+			delete(st.inProgress, t)
+			// A type is checked only once (for the same versions),
+			// otherwise the check takes exponential time for types
+			// referencing each other.
+			//
+			// The result of a type, which is part of a cycle, does not
+			// cover the types, which were in progress and have been reached
+			// again (recursion). It is reused nevertheless, because this
+			// does not affect the result for the checked argument: the
+			// types in progress are checked completely on their own and are
+			// encoded by the same versions, and a recursive type is never
+			// safe for encoding/json/v2. For encoding/json, the check stops
+			// at the first error.
+			st.results[key] = err
 		}()
 	}
 
@@ -601,6 +615,18 @@ type structFieldsV2 struct {
 // The encoding of the struct always fails (unsupported), if it fails for every
 // version.
 func (e *errchkjson) jsonSafeStructV2(t types.Type, ut *types.Struct, level int, st *safeState) error {
+	versions := []goVersions{go126, go127}
+	collected := make([]structFieldsV2, len(versions))
+	encoded := make([][]fieldV2, len(versions))
+	encodedBy := map[*types.Var]goVersions{} // versions, which encode a field.
+	for i, version := range versions {
+		collected[i] = collectFieldsV2(t, ut, version)
+		encoded[i] = collected[i].encodedFields()
+		for _, f := range encoded[i] {
+			encodedBy[f.field] |= version
+		}
+	}
+
 	// Most of the fields are encoded by all versions, the type of a field
 	// is only checked once.
 	typeErrs := map[*types.Var]error{}
@@ -612,7 +638,13 @@ func (e *errchkjson) jsonSafeStructV2(t types.Type, ut *types.Struct, level int,
 		// and fields promoted from a nil embedded pointer are skipped
 		// without encoding them. Nevertheless, an unsupported type is
 		// reported as unsupported (see the handling of slices).
+		//
+		// The type of the field is only reached by the versions, which
+		// encode the field.
+		outerVersions := st.versions
+		st.versions &= encodedBy[f.field]
 		err := e.jsonSafe(f.field.Type(), level+1, st)
+		st.versions = outerVersions
 		typeErrs[f.field] = err
 		return err
 	}
@@ -622,13 +654,13 @@ func (e *errchkjson) jsonSafeStructV2(t types.Type, ut *types.Struct, level int,
 	var rejected goVersions // versions, for which the encoding always fails.
 	var root structState
 	exported := 0
-	for _, version := range []goVersions{go126, go127} {
-		c := collectFieldsV2(t, ut, version)
+	for i, version := range versions {
+		c := collected[i]
 		// The state of the checked struct itself does not depend on the
 		// version.
 		root, exported = c.root, c.exported
 		fieldErrs := c.errs
-		for _, f := range c.encodedFields() {
+		for _, f := range encoded[i] {
 			err := checkType(f)
 			if version == go126 && f.format != "" {
 				// The `format` option is only supported by
