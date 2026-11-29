@@ -105,6 +105,7 @@ func (e *errchkjson) inspectAssignment(pass *analysis.Pass, lhs []ast.Expr, rhs 
 			return true
 		}
 		e.handleJSONMarshal(pass, ce, fnName, jf, evaluateMarshalErrorTarget(lhs[jf.errIdx]))
+		e.inspectExprs(pass, lhs)
 		return false
 	}
 
@@ -124,14 +125,19 @@ func (e *errchkjson) inspectAssignment(pass *analysis.Pass, lhs []ast.Expr, rhs 
 			return e.inspect(pass, n)
 		})
 	}
-	// The children of the assignment are not inspected again, the left-hand
-	// side (e.g. an index expression) is therefore inspected here.
-	for _, expr := range lhs {
+	e.inspectExprs(pass, lhs)
+	return false
+}
+
+// inspectExprs inspects the given expressions. It is used for the left-hand
+// side of an assignment (e.g. an index expression), whose children are not
+// inspected again, after the assignment has been handled.
+func (e *errchkjson) inspectExprs(pass *analysis.Pass, exprs []ast.Expr) {
+	for _, expr := range exprs {
 		ast.Inspect(expr, func(n ast.Node) bool {
 			return e.inspect(pass, n)
 		})
 	}
-	return false
 }
 
 // jsonFuncCall reports, if expr is a call of one of the JSON encoding

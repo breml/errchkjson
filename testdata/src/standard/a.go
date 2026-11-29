@@ -861,6 +861,11 @@ func JSONMarshalAssignments() {
 		_, _ = json.Marshal(f) // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `float64` found"
 		return 0
 	}()], err = 1, enc.Encode(f)
+
+	// The same applies, if the assigned value is returned by one of the
+	// JSON encoding functions.
+	results := make([][]byte, 1)
+	results[indexOf(json.Marshal(ch))], err = json.Marshal(f) // want "`encoding/json.Marshal` for unsupported type `chan int` found"
 }
 
 func indexOf(_ []byte, _ error) int { return 0 }

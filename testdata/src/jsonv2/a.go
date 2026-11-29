@@ -1179,6 +1179,11 @@ func JSONv2MarshalAssignments() {
 		_, _ = json.Marshal(str) // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe type `string` found"
 		return 0
 	}()], err = 1, json.MarshalWrite(&buf, str)
+
+	// The same applies, if the assigned value is returned by one of the
+	// JSON encoding functions.
+	results := make([][]byte, 1)
+	results[indexOf(json.Marshal(ch))], err = json.Marshal(str) // want "`encoding/json/v2.Marshal` for unsupported type `chan int` found"
 }
 
 func indexOf(_ []byte, _ error) int { return 0 }
