@@ -349,7 +349,8 @@ func JSONv2MarshalUnsafeTypes() {
 	var quotedNameFormat struct {
 		I int `json:"'a,b',format:foo"`
 	}
-	_, _ = json.Marshal(quotedNameFormat) // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe JSON object name `'a,b'` on field `I` found"
+	_, err = json.Marshal(quotedNameFormat) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `format:foo` on field `I` found: invalid value for type `int`"
+	_ = err
 
 	var quoteInName struct {
 		I int `json:"a'b,omitempty"`
@@ -2333,4 +2334,229 @@ func JSONv2MarshalConstants() {
 	// For backwards compatibility, constants are not considered for
 	// encoding/json.
 	_, _ = stdjson.Marshal(1.5) // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `float64` found"
+}
+
+type formatNamedByte byte
+
+type formatShadowedInner struct {
+	A int `json:",format:x"`
+}
+
+// JSONv2MarshalFormatValues contains test cases for the values of the `format`
+// option. The option is rejected as of Go 1.27, while encoding/json/v2 of
+// Go 1.26 (GOEXPERIMENT=jsonv2) supports it depending on the type of the
+// field. A value, which is not supported for the type of the field, is
+// therefore rejected by all versions.
+func JSONv2MarshalFormatValues() {
+	var err error
+
+	var formatInt struct {
+		A int `json:",format:x"`
+	}
+	_, err = json.Marshal(formatInt) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `format:x` on field `A` found: invalid value for type `int`"
+	_ = err
+
+	var formatString struct {
+		A string `json:",format:'a b'"`
+	}
+	_, err = json.Marshal(formatString) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `format:'a b'` on field `A` found: invalid value for type `string`"
+	_ = err
+
+	var formatPtrInt struct {
+		A *int `json:",format:x"`
+	}
+	_, err = json.Marshal(formatPtrInt) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `format:x` on field `A` found: invalid value for type `\\*int`"
+	_ = err
+
+	var formatIntOmitzero struct {
+		A int `json:",omitzero,format:x"`
+	}
+	_, err = json.Marshal(formatIntOmitzero) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `format:x` on field `A` found: invalid value for type `int`"
+	_ = err
+
+	var formatStruct struct {
+		A inner `json:",format:x"`
+	}
+	_, err = json.Marshal(formatStruct) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `format:x` on field `A` found: invalid value for type `jsonv2.inner`"
+	_ = err
+
+	var formatInterface struct {
+		A json.Marshaler `json:",format:x"`
+	}
+	_, err = json.Marshal(formatInterface) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `format:x` on field `A` found: invalid value for type `encoding/json/v2.Marshaler`"
+	_ = err
+
+	var formatFloat struct {
+		A float64 `json:",format:x"`
+	}
+	_, err = json.Marshal(formatFloat) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `format:x` on field `A` found: invalid value for type `float64`"
+	_ = err
+
+	var formatBytes struct {
+		A []byte `json:",format:emitnull"`
+	}
+	_, err = json.Marshal(formatBytes) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `format:emitnull` on field `A` found: invalid value for type `\\[\\]byte`"
+	_ = err
+
+	var formatNamedBytes struct {
+		A []formatNamedByte `json:",format:base64"`
+	}
+	_, err = json.Marshal(formatNamedBytes) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `format:base64` on field `A` found: invalid value for type `\\[\\]jsonv2.formatNamedByte`"
+	_ = err
+
+	var formatSlice struct {
+		A []int `json:",format:base64"`
+	}
+	_, err = json.Marshal(formatSlice) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `format:base64` on field `A` found: invalid value for type `\\[\\]int`"
+	_ = err
+
+	var formatArray struct {
+		A [2]int `json:",format:emitnull"`
+	}
+	_, err = json.Marshal(formatArray) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `format:emitnull` on field `A` found: invalid value for type `\\[2\\]int`"
+	_ = err
+
+	var formatMap struct {
+		A map[int]int `json:",format:x"`
+	}
+	_, err = json.Marshal(formatMap) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `format:x` on field `A` found: invalid value for type `map\\[int\\]int`"
+	_ = err
+
+	var formatTime struct {
+		A time.Time `json:",format:x"`
+	}
+	_, err = json.Marshal(formatTime) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `format:x` on field `A` found: invalid value for type `time.Time`"
+	_ = err
+
+	var formatDuration struct {
+		A time.Duration `json:",format:x"`
+	}
+	_, err = json.Marshal(formatDuration) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `format:x` on field `A` found: invalid value for type `time.Duration`"
+	_ = err
+
+	// Without a value, time.Duration has no representation.
+	var formatDurationEmpty struct {
+		A time.Duration `json:",format:''"`
+	}
+	_, err = json.Marshal(formatDurationEmpty) // want "`encoding/json/v2.Marshal` for unsupported type `time.Duration` found"
+	_ = err
+
+	// Values supported by encoding/json/v2 of Go 1.26.
+	var formatFloatNonfinite struct {
+		A float64 `json:",format:nonfinite"`
+	}
+	_, _ = json.Marshal(formatFloatNonfinite)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe struct tag option `format:nonfinite` on field `A` found"
+	_, err = json.Marshal(formatFloatNonfinite) // err is checked
+	_ = err
+
+	var formatBytesBase64 struct {
+		A []byte            `json:",format:base64"`
+		B [2]byte           `json:",format:hex"`
+		C *[]byte           `json:",format:array"`
+		D []int             `json:",format:emitnull"`
+		E []formatNamedByte `json:",format:emitempty"`
+		F map[int]int       `json:",format:emitempty"`
+		G time.Time         `json:",format:unix"`
+		H time.Time         `json:",format:'2006-01-02'"`
+		I time.Duration     `json:",format:iso8601"`
+	}
+	_, _ = json.Marshal(formatBytesBase64)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe struct tag option `format:base64` on field `A` found"
+	_, err = json.Marshal(formatBytesBase64) // err is checked
+	_ = err
+
+	// The empty value is the same as no `format` option.
+	var formatIntEmpty struct {
+		A int `json:",format:''"`
+	}
+	_, _ = json.Marshal(formatIntEmpty)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe struct tag option `format:''` on field `A` found"
+	_, err = json.Marshal(formatIntEmpty) // err is checked
+	_ = err
+
+	// The option is not considered for types with marshal methods.
+	var formatMarshalText struct {
+		A marshalText    `json:",format:x"`
+		B ptrMarshalJSON `json:",format:x"`
+	}
+	_, _ = json.Marshal(formatMarshalText)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe struct tag option `format:x` on field `A` found"
+	_, err = json.Marshal(formatMarshalText) // err is checked
+	_ = err
+
+	// The option is only considered for the fields, which are encoded.
+	var formatShadowed struct {
+		A int
+		formatShadowedInner
+	}
+	_, _ = json.Marshal(formatShadowed)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe struct tag option `format:x` on field `A` found"
+	_, err = json.Marshal(formatShadowed) // err is checked
+	_ = err
+
+	var formatEmbedded struct {
+		formatShadowedInner
+	}
+	_, err = json.Marshal(formatEmbedded) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `format:x` on field `A` found: invalid value for type `int`"
+	_ = err
+}
+
+type versionQuotedNameInner struct {
+	A int `json:"'a'"`
+}
+
+type versionQuotedNameFloatInner struct {
+	A int `json:"'a'"`
+	F float64
+}
+
+type versionDashNameInner struct {
+	A int `json:"-,omitempty"`
+}
+
+// JSONv2MarshalVersionSpecificTypes contains test cases for fields of a type,
+// which is rejected by one version of encoding/json/v2 only. Such a type does
+// not matter, if the field is only encoded by the other version.
+func JSONv2MarshalVersionSpecificTypes() {
+	var err error
+
+	// The field F of In is shadowed as of Go 1.27, where its type is
+	// rejected because of the single-quoted name.
+	var onlyGo126 struct {
+		F  int
+		In struct {
+			F versionQuotedNameInner
+		} `json:",embed"`
+	}
+	_, err = json.Marshal(onlyGo126) // want "Error return value of `encoding/json/v2.Marshal` is checked but passed argument is safe"
+	_ = err
+
+	// The field F of In is shadowed for Go 1.26, where its type is
+	// rejected because of the JSON object name `-`.
+	var onlyGo127 struct {
+		F  int
+		In struct {
+			F versionDashNameInner
+		} `json:",inline"`
+	}
+	_, err = json.Marshal(onlyGo127) // want "Error return value of `encoding/json/v2.Marshal` is checked but passed argument is safe"
+	_ = err
+
+	// Unsafe types are still reported for the version, which encodes the
+	// field.
+	var onlyGo126Float struct {
+		F  int
+		In struct {
+			F versionQuotedNameFloatInner
+		} `json:",embed"`
+	}
+	_, _ = json.Marshal(onlyGo126Float)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe type `float64` found"
+	_, err = json.Marshal(onlyGo126Float) // err is checked
+	_ = err
+
+	// Without the shadowing field, the type is encoded by Go 1.27 as well.
+	var bothVersions struct {
+		In struct {
+			F versionQuotedNameInner
+		} `json:",embed"`
+	}
+	_, _ = json.Marshal(bothVersions)   // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe JSON object name `'a'` on field `A` found"
+	_, err = json.Marshal(bothVersions) // err is checked
+	_ = err
 }

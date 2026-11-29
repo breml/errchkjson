@@ -194,7 +194,9 @@ Struct definitions, which are only rejected by some versions of `encoding/json/v
 struct contains several such definitions, which together are rejected by all versions, the struct is
 forbidden. The following struct definitions are unsafe:
 
-* Struct fields with the `format` option (rejected as of Go 1.27).
+* Struct fields with the `format` option (rejected as of Go 1.27). If Go 1.26 does not support the value
+  of the option for the type of the field (e.g. `format:RFC3339` for an `int`), the field is rejected by
+  all versions and therefore forbidden.
 * Struct fields with the `string` option, if the type of the field is not numeric (rejected as of Go 1.27).
   Types with marshal methods are not affected, because their methods are called without considering the
   option (except for `time.Time` and interfaces).

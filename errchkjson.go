@@ -546,6 +546,11 @@ type fieldV2 struct {
 	// option as of Go 1.27.
 	embedded goVersions
 	options  map[string]bool
+	// formatOption is the `format` option with its value (e.g.
+	// `format:'2006-01-02'`), format is the value. Both are empty without
+	// a valid `format` option.
+	formatOption string
+	format       string
 }
 
 // embeddedV2 is a struct, whose fields are considered by encoding/json/v2.
@@ -560,6 +565,9 @@ type embeddedV2 struct {
 type pathError struct {
 	path []int
 	err  error
+	// typeError is set for errors of the type of the field, which are
+	// reported after the errors of the definition of the field.
+	typeError bool
 }
 
 // structFieldsV2 holds the fields of a struct as they are collected by one
@@ -592,16 +600,12 @@ func (e *errchkjson) jsonSafeStructV2(t types.Type, ut *types.Struct, level int,
 		// without encoding them. Nevertheless, an unsupported type is
 		// reported as unsupported (see the handling of slices).
 		err := e.jsonSafe(f.field.Type(), level+1, st)
-		if elem, _ := derefPointers(f.field.Type()); f.options["format"] && isTimeDuration(elem) {
-			// encoding/json/v2 of Go 1.26 supports time.Duration (and
-			// pointers to time.Duration) with the `format` option.
-			err = demoteUnsupported(err)
-		}
 		typeErrs[f.field] = err
 		return err
 	}
 
 	var errs []pathError
+	versionErrs := map[goVersions][]pathError{}
 	var rejected goVersions // versions, for which the encoding always fails.
 	var root structState
 	exported := 0
@@ -610,13 +614,30 @@ func (e *errchkjson) jsonSafeStructV2(t types.Type, ut *types.Struct, level int,
 		// The state of the checked struct itself does not depend on the
 		// version.
 		root, exported = c.root, c.exported
-		versionErrs := c.errs
+		fieldErrs := c.errs
 		for _, f := range c.encodedFields() {
-			if err := checkType(f); err != nil {
-				versionErrs = append(versionErrs, pathError{path: f.path, err: err})
+			err := checkType(f)
+			if version == go126 && f.format != "" {
+				// The `format` option is only supported by
+				// encoding/json/v2 of Go 1.26, where it depends on the
+				// type of the field. Since the option is rejected by
+				// Go 1.27, an unsupported value is rejected by all
+				// versions.
+				elem, _ := derefPointers(f.field.Type())
+				switch {
+				case !formatSupportedGo126(f.field.Type(), f.format):
+					err = newUnsupportedError(fmt.Errorf("unsupported struct tag option `%s` on field `%s` found: invalid value for type `%s`", f.formatOption, f.field.Name(), f.field.Type().String()))
+				case isTimeDuration(elem):
+					// time.Duration is only supported with the
+					// `format` option.
+					err = nil
+				}
+			}
+			if err != nil {
+				fieldErrs = append(fieldErrs, pathError{path: f.path, err: err, typeError: true})
 			}
 		}
-		for _, pe := range versionErrs {
+		for _, pe := range fieldErrs {
 			ve, isVersionError := pe.err.(versionError)
 			switch {
 			case isUnsupported(pe.err):
@@ -624,19 +645,24 @@ func (e *errchkjson) jsonSafeStructV2(t types.Type, ut *types.Struct, level int,
 			case isVersionError && ve.versions&version != 0:
 				rejected |= version
 			case isVersionError:
-				// Not rejected by this version, but the error may stand
-				// for other reasons why the encoding can fail.
-				pe.err = ve.err
+				// Not rejected by this version, the encoding can still
+				// fail for some values.
+				if ve.other == nil {
+					continue
+				}
+				pe.err = ve.other
 			}
 			errs = append(errs, pe)
+			versionErrs[version] = append(versionErrs[version], pe)
 		}
 	}
 
 	// Report the first error in the order of the fields, but an unsupported
 	// type takes precedence over an unsafe type or struct tag.
-	slices.SortStableFunc(errs, func(a, b pathError) int {
-		return slices.Compare(a.path, b.path)
-	})
+	comparePath := func(a, b pathError) int {
+		return cmp.Or(slices.Compare(a.path, b.path), boolCompare(a.typeError, b.typeError))
+	}
+	slices.SortStableFunc(errs, comparePath)
 	if len(errs) > 0 {
 		first := errs[0].err
 		switch rejected {
@@ -650,7 +676,11 @@ func (e *errchkjson) jsonSafeStructV2(t types.Type, ut *types.Struct, level int,
 			}
 			return newUnsupportedError(fmt.Errorf("unsupported struct definition (rejected by all versions of encoding/json/v2) found: %v", first))
 		default:
-			return newVersionError(rejected, demoteUnsupported(first))
+			ve := versionError{err: demoteUnsupported(first), versions: rejected}
+			if others := versionErrs[allVersions&^rejected]; len(others) > 0 {
+				ve.other = slices.MinFunc(others, comparePath).err
+			}
+			return ve
 		}
 	}
 	if e.reportNoExported && level == 0 && exported == 0 {
@@ -882,8 +912,11 @@ func checkJSONTagV2(t types.Type, field *types.Var, name string, options []strin
 		// Since Go 1.27, the `format` option is rejected for all types,
 		// because support for it was removed (see
 		// https://go.dev/issue/79071).
-		if strings.HasPrefix(option, "format:") {
+		if value, ok := strings.CutPrefix(option, "format:"); ok {
 			errs = append(errs, newVersionError(go127, fmt.Errorf("unsafe struct tag option `%s` on field `%s` found", option, field.Name())))
+			if format, n, ok := consumeTagOptionValue(value); ok && n == len(value) && format != "" {
+				f.formatOption, f.format = option, format
+			}
 		}
 		// encoding/json/v2 of Go 1.27 rejects the `string` option on
 		// non-numeric types, unless the type has marshal methods.
@@ -974,7 +1007,7 @@ func newVersionsError(versions goVersions, format string, a ...any) error {
 // of encoding/json/v2, an unsupported error is returned. Otherwise, the first
 // non-nil error is returned.
 func combineErrors(errs ...error) error {
-	var first error
+	var first, other error
 	var versions goVersions
 	for _, err := range errs {
 		if err == nil {
@@ -983,11 +1016,17 @@ func combineErrors(errs ...error) error {
 		if isUnsupported(err) {
 			return err
 		}
-		if ve, ok := err.(versionError); ok {
-			versions |= ve.versions
-		}
 		if first == nil {
 			first = err
+		}
+		// The error for the versions, which do not reject the struct
+		// definition.
+		if ve, ok := err.(versionError); ok {
+			versions |= ve.versions
+			err = ve.other
+		}
+		if other == nil {
+			other = err
 		}
 	}
 	switch {
@@ -996,7 +1035,7 @@ func combineErrors(errs ...error) error {
 	case versions == allVersions:
 		return newUnsupportedError(fmt.Errorf("unsupported struct definition (rejected by all versions of encoding/json/v2) found: %v", first))
 	case versions != 0:
-		return newVersionError(versions, first)
+		return versionError{err: demoteUnsupported(first), versions: versions, other: other}
 	}
 	return first
 }
@@ -1055,6 +1094,10 @@ const (
 type versionError struct {
 	err      error
 	versions goVersions
+	// other is the error (unsafe) for the versions of encoding/json/v2,
+	// which do not reject the struct definition. If it is nil, the
+	// encoding with these versions is safe.
+	other error
 }
 
 func (v versionError) Error() string {
@@ -1262,6 +1305,74 @@ func indirectType(t types.Type) types.Type {
 		return p.Elem()
 	}
 	return t
+}
+
+// formatSupportedGo126 reports, if encoding/json/v2 of Go 1.26
+// (GOEXPERIMENT=jsonv2) supports the given non-empty value of the `format`
+// option for a field of type t. Otherwise, the encoding of the field fails
+// for all values. As for other types, a nil pointer is not considered.
+func formatSupportedGo126(t types.Type, format string) bool {
+	t, ok := derefPointers(t)
+	if !ok {
+		return true
+	}
+	switch {
+	case isNamedType(t, "time", "Time"):
+		switch format {
+		case "ANSIC", "UnixDate", "RubyDate", "RFC822", "RFC822Z", "RFC850", "RFC1123", "RFC1123Z",
+			"RFC3339", "RFC3339Nano", "Kitchen", "Stamp", "StampMilli", "StampMicro", "StampNano",
+			"DateTime", "DateOnly", "TimeOnly", "unix", "unixmilli", "unixmicro", "unixnano":
+			return true
+		}
+		// Other values are layouts for time.Time.Format, unless they are
+		// Go identifiers.
+		return strings.TrimFunc(format, isLetterOrDigit) != ""
+	case isTimeDuration(t):
+		switch format {
+		case "units", "sec", "milli", "micro", "nano", "iso8601":
+			return true
+		}
+		return false
+	}
+	if _, ok := t.Underlying().(*types.Interface); ok {
+		return false
+	}
+	// The option is not considered, if the methods of a type are called.
+	if implementsMarshaler(t, true) {
+		return true
+	}
+	isBytesFormat := func(elem types.Type) bool {
+		if !isByte(elem) {
+			return false
+		}
+		switch format {
+		case "base64", "base64url", "base32", "base32hex", "base16", "hex", "array":
+			return true
+		}
+		return false
+	}
+	switch ut := t.Underlying().(type) {
+	case *types.Basic:
+		switch {
+		case ut.Info()&types.IsFloat != 0:
+			return format == "nonfinite"
+		case ut.Info()&allowedBasicTypes != 0: // bool, int-family, string
+			return false
+		}
+	case *types.Slice:
+		if isByte(ut.Elem()) {
+			return isBytesFormat(ut.Elem())
+		}
+		return format == "emitnull" || format == "emitempty"
+	case *types.Array:
+		return isBytesFormat(ut.Elem())
+	case *types.Map:
+		return format == "emitnull" || format == "emitempty"
+	case *types.Struct:
+		return false
+	}
+	// Types, which are not supported anyway (e.g. channels).
+	return true
 }
 
 // isJSONTextValue reports, if t is encoding/json/jsontext.Value.
