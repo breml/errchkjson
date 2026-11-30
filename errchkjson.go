@@ -372,10 +372,11 @@ type safeState struct {
 	// types (see jsonSafeArg).
 	compat bool
 
-	// versions is the set of versions of encoding/json/v2, which encode the
-	// type currently being checked: a field of a struct is not encoded by
-	// all versions (see fieldV2), a type is therefore not reached by every
-	// version the same way. For encoding/json, versions is always empty.
+	// versions is the set of versions of encoding/json/v2 (or of
+	// encoding/json, see versionsV1), which encode the type currently being
+	// checked: a field of a struct is not encoded by all versions (see
+	// fieldV1 and fieldV2), a type is therefore not reached by every
+	// version the same way.
 	versions goVersions
 	// inProgress contains the named types and structs, which are currently
 	// being checked.
@@ -396,7 +397,8 @@ type inProgressKey struct {
 }
 
 // safeResultKey identifies the result of checking a named type or a struct,
-// which is encoded by the given versions of encoding/json/v2.
+// which is encoded by the given versions of encoding/json or
+// encoding/json/v2.
 type safeResultKey struct {
 	t        types.Type
 	versions goVersions
@@ -411,6 +413,7 @@ func newSafeState(v2 bool) *safeState {
 		v2:         v2,
 		inProgress: map[inProgressKey]bool{},
 		results:    map[safeResultKey]error{},
+		versions:   allVersionsV1,
 	}
 	if v2 {
 		st.versions = allVersions
@@ -428,14 +431,17 @@ func newSafeState(v2 bool) *safeState {
 // fields promoted from embedded structs of unexported types have not been
 // considered unsafe in the past. For backwards compatibility, they must not
 // hide findings for later fields. Therefore, they are only considered in a
-// second pass, if the type is safe otherwise.
+// second pass, if the type is safe otherwise. If the first pass only finds a
+// type, which is unsupported by some versions of encoding/json, the second
+// pass may still find a type, which is unsupported by all versions.
 func (e *errchkjson) jsonSafeArg(t types.Type, addr bool, v2 bool) (err error, noExported bool) {
 	st := newSafeState(v2)
 	st.compat = !v2
 	err = e.jsonSafe(t, 0, addr, st)
 	_, noExported = err.(noexported)
-	if !v2 && (err == nil || noExported) {
-		if fullErr := e.jsonSafe(t, 0, addr, newSafeState(v2)); fullErr != nil {
+	if !v2 && (err == nil || noExported || isDemoted(err)) {
+		fullErr := e.jsonSafe(t, 0, addr, newSafeState(v2))
+		if isUnsupported(fullErr) || (fullErr != nil && !isDemoted(err)) {
 			err = fullErr
 		}
 	}
@@ -493,7 +499,8 @@ func (e *errchkjson) jsonSafe(t types.Type, level int, addr bool, st *safeState)
 			// types in progress are checked completely on their own and are
 			// encoded by the same versions, and a recursive type is never
 			// safe for encoding/json/v2. For encoding/json, the check stops
-			// at the first error. In the first pass, the types in progress
+			// at the first error, unless it is an unsupported type, which is
+			// only encoded by some versions (see jsonSafeStruct). In the first pass, the types in progress
 			// are checked separately for values, which can be addressed, and
 			// values, which can not. In the second pass, a recursive type is
 			// never safe (see jsonSafeArg).
@@ -598,27 +605,57 @@ func (e *errchkjson) jsonSafe(t types.Type, level int, addr bool, st *safeState)
 // jsonSafeStruct checks the struct ut (the underlying type of t) according to
 // the rules of encoding/json. For backwards compatibility, the check stops at
 // the first unsafe or unsupported field.
+//
+// A field is not encoded by all versions of encoding/json (see versionsV1). The
+// encoding of the struct only always fails (unsupported), if it fails for every
+// version. An unsupported type, which is only encoded by some versions, is
+// therefore unsafe and does not stop the check, because a later field may still
+// be unsupported for the other versions.
 func (e *errchkjson) jsonSafeStruct(t types.Type, ut *types.Struct, level int, addr bool, st *safeState) error {
+	var partial error          // first unsupported type, which is only encoded by some versions.
+	var firstUnsupported error // first unsupported field.
+	var rejected goVersions    // versions, for which the encoding always fails.
 	for _, f := range collectFieldsV1(t, ut) {
 		if st.compat && f.unexported {
 			continue
 		}
 		var err error
-		if f.encoded {
+		encodedBy := f.encodedBy & st.versions
+		if encodedBy != 0 {
 			// The zero value of a field with the `omitzero` option is
 			// omitted without encoding it (as of Go 1.24) and fields
 			// promoted from a nil embedded pointer are skipped.
 			// Nevertheless, an unsupported type is reported as
 			// unsupported (see the handling of slices).
+			outerVersions := st.versions
+			st.versions = encodedBy
 			err = e.jsonSafe(f.field.Type(), level+1, addr || f.viaPtr, st)
+			st.versions = outerVersions
 		}
-		// An unsupported type takes precedence over an unsafe struct tag.
-		if f.tagErr != nil && !isUnsupported(err) {
+		if isUnsupported(err) {
+			if firstUnsupported == nil {
+				firstUnsupported = err
+			}
+			rejected |= encodedBy
+			if rejected == st.versions {
+				return firstUnsupported
+			}
+			err = demoteUnsupported(err)
+		} else if f.tagErr != nil {
 			err = f.tagErr
 		}
-		if err != nil {
+		switch {
+		case err == nil || partial != nil:
+			// Only a field, which is unsupported, takes precedence over
+			// a type, which is unsupported by some versions.
+		case isDemoted(err):
+			partial = err
+		default:
 			return err
 		}
+	}
+	if partial != nil {
+		return partial
 	}
 	if st.compat && e.reportNoExported && level == 0 {
 		for i := range ut.NumFields() {
@@ -647,25 +684,52 @@ type fieldV1 struct {
 	viaPtr  bool // the field is promoted from an embedded pointer and can therefore be addressed.
 	// unexported is set for embedded structs of unexported types and the
 	// fields promoted from them. An embedded struct with an error in its
-	// struct tag is an exception, because it has always been reported.
+	// struct tag is an exception, it is considered by both passes (see
+	// jsonSafeArg).
 	unexported bool
-	// versionSpecific is set, if the JSON object name of the field or how the
-	// field is encoded depends on the Go version.
-	versionSpecific bool
-	encoded         bool  // the field is encoded, it is not hidden by an other field.
-	tagErr          error // error in the struct tag, reported even if the field is hidden.
+	// embedded is set, if the fields of the struct are promoted instead of
+	// encoding the field itself.
+	embedded bool
+	// fallback is set, if the entries of the map (or the jsontext.Value) are
+	// encoded as additional JSON object members.
+	fallback bool
+	// encodedBy is the set of versions of encoding/json, which encode the
+	// field. A version does not encode a field, which is ignored, embedded or
+	// hidden by an other field.
+	encodedBy goVersions
+	tagErr    error // error in the struct tag, reported even if the field is hidden.
 }
 
 // collectFieldsV1 collects the fields of the struct ut (the underlying type of
-// t) like encoding/json does and returns them in the order of their
-// definition.
-//
-// The fields of embedded structs without JSON name are promoted, the embedded
-// structs themselves are not encoded and their marshaler methods are not
-// called. As for encoding/json/v2 (see collectFieldsV2), the fields are
-// collected with a breadth-first search and an embedded struct, which has been
-// visited already, is not visited again.
+// t) like the versions of encoding/json do and returns them in the order of
+// their definition. A field is only returned once, with all the versions, which
+// encode it.
 func collectFieldsV1(t types.Type, ut *types.Struct) []fieldV1 {
+	var fields []fieldV1
+	for _, version := range versionsV1 {
+		for _, f := range collectVersionFieldsV1(t, ut, version) {
+			i, found := slices.BinarySearchFunc(fields, f.path, func(f fieldV1, path []int) int {
+				return slices.Compare(f.path, path)
+			})
+			if found {
+				fields[i].encodedBy |= f.encodedBy
+				continue
+			}
+			fields = slices.Insert(fields, i, f)
+		}
+	}
+	return fields
+}
+
+// collectVersionFieldsV1 collects the fields of the struct ut (the underlying
+// type of t) like the given version of encoding/json does.
+//
+// The fields of embedded structs are promoted, the embedded structs themselves
+// are not encoded and their marshaler methods are not called. As for
+// encoding/json/v2 (see collectFieldsV2), the fields are collected with a
+// breadth-first search and an embedded struct, which has been visited already,
+// is not visited again.
+func collectVersionFieldsV1(t types.Type, ut *types.Struct, version goVersions) []fieldV1 {
 	type embeddedV1 struct {
 		ut            *types.Struct
 		path          []int
@@ -674,14 +738,14 @@ func collectFieldsV1(t types.Type, ut *types.Struct) []fieldV1 {
 		visitChildren bool
 	}
 
-	var regular, fields []fieldV1
+	var fields, fallbacks []fieldV1
 	queue := []embeddedV1{{ut: ut, visitChildren: true}}
 	var seen typeutil.Map
 	seen.Set(t, true)
 	for qi := 0; qi < len(queue); qi++ {
 		qe := queue[qi]
 		for i := range qe.ut.NumFields() {
-			f := newFieldV1(qe.ut, i)
+			f := newFieldV1(qe.ut, i, version)
 			if f == nil {
 				continue
 			}
@@ -689,7 +753,8 @@ func collectFieldsV1(t types.Type, ut *types.Struct) []fieldV1 {
 			f.viaPtr = qe.viaPtr
 			f.unexported = f.unexported || qe.unexported
 
-			if f.field.Embedded() && !f.hasName && !f.versionSpecific && isStruct(f.field.Type()) {
+			switch {
+			case f.embedded:
 				tf := indirectType(f.field.Type())
 				if qe.visitChildren {
 					queue = append(queue, embeddedV1{
@@ -701,36 +766,37 @@ func collectFieldsV1(t types.Type, ut *types.Struct) []fieldV1 {
 					})
 				}
 				seen.Set(tf, true)
-				continue
-			}
-			if f.versionSpecific {
-				// It depends on the Go version, whether the field is
-				// hidden or hides other fields. It is therefore always
-				// checked and never hides other fields.
-				f.encoded = true
+			case f.fallback:
+				fallbacks = append(fallbacks, *f)
+			default:
 				fields = append(fields, *f)
-				continue
 			}
-			regular = append(regular, *f)
 		}
 	}
 
-	dominant := dominantFields(regular, func(f fieldV1) (string, int, bool) {
+	dominant := dominantFields(fields, func(f fieldV1) (string, int, bool) {
 		return f.name, len(f.path), f.hasName
 	})
-	for i, f := range regular {
-		f.encoded = dominant[i]
-		fields = append(fields, f)
+	for i := range fields {
+		if dominant[i] {
+			fields[i].encodedBy = version
+		}
 	}
-	slices.SortStableFunc(fields, func(a, b fieldV1) int {
-		return slices.Compare(a.path, b.path)
-	})
-	return fields
+	// Only the fallback, which exists alone at the shallowest depth, is encoded
+	// (see structFieldsV2.encodedFields).
+	if n := len(fallbacks); n == 1 || (n > 1 && len(fallbacks[0].path) != len(fallbacks[1].path)) {
+		fallbacks[0].encodedBy = version
+	}
+	return append(fields, fallbacks...)
 }
 
 // newFieldV1 returns the i-th field of the struct ut or nil, if the field is
-// ignored by encoding/json.
-func newFieldV1(ut *types.Struct, i int) *fieldV1 {
+// ignored by the given version of encoding/json.
+//
+// Other than encoding/json/v2, encoding/json does not reject invalid struct
+// definitions. Depending on the version, invalid fields are ignored or encoded
+// as regular field instead.
+func newFieldV1(ut *types.Struct, i int, version goVersions) *fieldV1 {
 	field := ut.Field(i)
 	// Unexported fields are ignored, except for embedded structs of
 	// unexported types, because they may have exported fields (see
@@ -740,34 +806,45 @@ func newFieldV1(ut *types.Struct, i int) *fieldV1 {
 	}
 
 	tag := reflect.StructTag(ut.Tag(i)).Get("json")
-	name, options := parseJSONTag(tag)
-	f := &fieldV1{
-		field:   field,
-		name:    cmp.Or(name, field.Name()),
-		hasName: name != "",
+	name, hasName, options := parseJSONTagV1(tag, version)
+	if !hasName {
+		name = field.Name()
 	}
-	implicitEmbed := field.Embedded() && name == "" && isStruct(field.Type())
-	// Since Go 1.27, encoding/json does not encode embedded structs of
-	// unexported types with a JSON name, if the type has methods, which would
-	// have to be called.
-	unexportedMethods := !field.Exported() && !implicitEmbed && unexportedMethodsV2(field.Type(), slices.Contains(options, "omitzero"))
-	// Names, which are not valid for encoding/json up to Go 1.26, are handled
-	// differently since Go 1.27. Fields with the `embed` option (or the
-	// `inline` and `unknown` options for Go 1.26 with GOEXPERIMENT=jsonv2)
-	// are embedded.
-	f.versionSpecific = unexportedMethods ||
-		(name != "" && !isValidNameV1(name)) ||
-		(!implicitEmbed && slices.ContainsFunc(options, isEmbedOption))
-
-	// Since Go 1.27, the `format` option is rejected by encoding/json for all
-	// types, because support for it was removed (see
-	// https://go.dev/issue/79071). A `format` option without a valid value
-	// and a `format` option on an embedded struct without JSON name or on a
-	// field, which is not encoded because of its methods, are ignored.
-	if option, ok := formatOptionWithValue(tag); ok && !implicitEmbed && !unexportedMethods {
-		f.tagErr = fmt.Errorf("unsafe struct tag option `%s` on field `%s` found", option, field.Name())
+	// Other than for embedded fields, the type of a field with an option to
+	// embed it may be a pointer to a pointer or a named pointer type, which
+	// can not be embedded.
+	_, canEmbed := indirectType(field.Type()).Underlying().(*types.Struct)
+	f := &fieldV1{
+		field:    field,
+		name:     name,
+		hasName:  hasName,
+		embedded: field.Embedded() && !hasName && canEmbed,
+		tagErr:   formatOptionErrorV1(field, tag),
 	}
 	f.unexported = !field.Exported() && f.tagErr == nil
+
+	switch {
+	case version == go126 && (options["inline"] || options["unknown"]):
+		// A field with a JSON name can not be embedded and is ignored. The
+		// same applies to structs with the `unknown` option and to types,
+		// which can not be embedded.
+		f.embedded = canEmbed
+		f.fallback = isFallbackV1(field.Type())
+		if f.hasName || (f.embedded && options["unknown"]) || (!f.embedded && !f.fallback) {
+			return nil
+		}
+	case version == go127 && options["embed"] && !f.hasName:
+		// Types, which can not be embedded, are encoded as regular field.
+		f.embedded = canEmbed
+		f.fallback = isFallbackV1(field.Type())
+	}
+
+	// Embedded structs of unexported types with a JSON name are not encoded by
+	// the versions based on encoding/json/v2, if the type has methods, which
+	// would have to be called.
+	if version != legacyV1 && !field.Exported() && !f.embedded && unexportedMethodsV2(field.Type(), options["omitzero"]) {
+		return nil
+	}
 	return f
 }
 
@@ -782,14 +859,97 @@ func isValidNameV1(name string) bool {
 	return true
 }
 
-// isEmbedOption reports, if the option of a json struct tag may cause the field
-// to be embedded by some Go versions.
-func isEmbedOption(option string) bool {
-	option = strings.TrimPrefix(option, "'")
-	if i := strings.IndexFunc(option, func(r rune) bool { return !isLetterOrDigit(r) }); i >= 0 {
-		option = option[:i]
+// formatOptionErrorV1 returns an error, if the json struct tag of the field
+// contains a `format` option, which is rejected by encoding/json.
+//
+// Since Go 1.27, the option is rejected for all types, because support for it
+// was removed (see https://go.dev/issue/79071). A `format` option without a
+// valid value and a `format` option on an embedded struct without JSON name or
+// on a field, which is not encoded because of its methods, are ignored.
+func formatOptionErrorV1(field *types.Var, tag string) error {
+	option, ok := formatOptionWithValue(tag)
+	if !ok {
+		return nil
 	}
-	return option == "embed" || option == "inline" || option == "unknown"
+	name, options := parseJSONTag(tag)
+	if field.Embedded() && name == "" && isStruct(field.Type()) {
+		return nil
+	}
+	if !field.Exported() && unexportedMethodsV2(field.Type(), slices.Contains(options, "omitzero")) {
+		return nil
+	}
+	return fmt.Errorf("unsafe struct tag option `%s` on field `%s` found", option, field.Name())
+}
+
+// isFallbackV1 reports, if a field of type t can be embedded as fallback (a map
+// with string key or a jsontext.Value, or a pointer to one of them).
+func isFallbackV1(t types.Type) bool {
+	t = indirectType(t)
+	if isJSONTextValue(t) {
+		return true
+	}
+	m, ok := t.Underlying().(*types.Map)
+	if !ok {
+		return false
+	}
+	b, ok := m.Key().Underlying().(*types.Basic)
+	return ok && b.Info()&types.IsString > 0 && !implementsJSONMethods(m.Key())
+}
+
+// parseJSONTagV1 parses a json struct tag like the given version of
+// encoding/json does. If the tag does not contain a JSON object name, which is
+// valid for this version, hasName is false. The options are only returned for the versions based on encoding/json/v2, which continue parsing
+// after malformed names and options.
+func parseJSONTagV1(tag string, version goVersions) (name string, hasName bool, options map[string]bool) {
+	if version == legacyV1 {
+		name, _ := parseJSONTag(tag)
+		return name, name != "" && isValidNameV1(name), nil
+	}
+
+	// As of Go 1.27, only the value of the `format` option may be quoted.
+	consume := func(allowQuoted bool) (value string, n int, ok bool) {
+		if !allowQuoted && version != go126 && strings.HasPrefix(tag, "'") {
+			if n = strings.IndexByte(tag, ','); n < 0 {
+				n = len(tag)
+			}
+			return "", n, false
+		}
+		return consumeTagOptionValue(tag)
+	}
+
+	if tag != "" && tag[0] != ',' {
+		n := strings.IndexAny(tag, ",\\'\"`")
+		switch {
+		case n < 0:
+			n = len(tag)
+			name, hasName = tag, true
+		case tag[n] == ',':
+			name, hasName = tag[:n], true
+		default:
+			// A quoted or malformed name. Of a malformed name starting
+			// with a letter, only the leading identifier is used.
+			name, n, hasName = consume(false)
+		}
+		name = string([]rune(name)) // replace invalid UTF-8
+		tag = tag[n:]
+	}
+
+	options = map[string]bool{}
+	for tag != "" {
+		tag = strings.TrimPrefix(tag, ",")
+		option, n, _ := consume(false)
+		tag = tag[n:]
+		if value, ok := strings.CutPrefix(tag, ":"); ok && (option == "case" || option == "format") {
+			tag = value
+			// A malformed value is parsed as an option. As of Go 1.27,
+			// the same applies to an empty value.
+			if value, n, ok := consume(option == "format"); ok && (value != "" || version == go126 || option == "case") {
+				tag = tag[n:]
+			}
+		}
+		options[option] = true
+	}
+	return name, hasName, options
 }
 
 // dominantFields reports for each of the fields, if it is not hidden by an
@@ -1362,10 +1522,17 @@ func (d demotedError) Error() string {
 	return d.err.Error()
 }
 
+// isDemoted reports, if err is an unsupported error, which has been turned into
+// an unsafe error.
+func isDemoted(err error) bool {
+	_, ok := err.(demotedError)
+	return ok
+}
+
 // demoteUnsupported turns an unsupported error into an unsafe error. It is
 // used, where the encoding of a type may be changed (e.g. by encoder options)
-// or depends on the version of encoding/json/v2. The versions of a version
-// specific struct definition error are removed as well.
+// or depends on the version of encoding/json or encoding/json/v2. The versions
+// of a version specific struct definition error are removed as well.
 func demoteUnsupported(err error) error {
 	if isUnsupported(err) {
 		return demotedError{err: err}
@@ -1376,14 +1543,24 @@ func demoteUnsupported(err error) error {
 	return err
 }
 
-// goVersions is a set of versions of encoding/json/v2.
+// goVersions is a set of versions of encoding/json/v2 or encoding/json.
 type goVersions uint8
 
 const (
 	go126       goVersions = 1 << iota // encoding/json/v2 of Go 1.26 (GOEXPERIMENT=jsonv2).
 	go127                              // encoding/json/v2 as of Go 1.27.
-	allVersions = go126 | go127
+	allVersions            = go126 | go127
+
+	// legacyV1 is encoding/json, if it is not based on encoding/json/v2 (by
+	// default up to Go 1.26, with GOEXPERIMENT=nojsonv2 as of Go 1.27).
+	legacyV1      goVersions = 1 << 2
+	allVersionsV1            = legacyV1 | allVersions
 )
+
+// versionsV1 contains the versions of encoding/json. For encoding/json, go126
+// and go127 are the versions based on encoding/json/v2: Go 1.26 with
+// GOEXPERIMENT=jsonv2 and, by default, as of Go 1.27.
+var versionsV1 = []goVersions{legacyV1, go126, go127}
 
 // versionError is an unsafe error for a struct definition, which is rejected
 // by the given versions of encoding/json/v2 (for all values).

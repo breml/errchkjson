@@ -10,7 +10,7 @@ func JSONv2MarshalOmitSafe() {
 	var err error
 
 	var b bool
-	_, _ = json.Marshal(b)   // want "Error return value of `encoding/json/v2.Marshal` is not checked"
+	_, _ = json.Marshal(b)   // want "Error return value of `encoding/json/v2.Marshal` is not checked$"
 	_, err = json.Marshal(b) // safe, but checking is not reported with omit-safe
 	_ = err
 
@@ -20,7 +20,7 @@ func JSONv2MarshalOmitSafe() {
 	_ = err
 
 	var buf bytes.Buffer
-	_ = json.MarshalWrite(&buf, b)   // want "Error return value of `encoding/json/v2.MarshalWrite` is not checked"
+	_ = json.MarshalWrite(&buf, b)   // want "Error return value of `encoding/json/v2.MarshalWrite` is not checked$"
 	err = json.MarshalWrite(&buf, b) // err is checked
 	_ = err
 

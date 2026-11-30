@@ -42,8 +42,8 @@ func JSONMarshalSafeTypes() {
 	_ = err
 
 	enc := json.NewEncoder(ioutil.Discard)
-	_ = enc.Encode(nil)   // want "Error return value of `\\([*]encoding/json.Encoder\\).Encode` is not checked"
-	enc.Encode(nil)       // want "Error return value of `\\([*]encoding/json.Encoder\\).Encode` is not checked"
+	_ = enc.Encode(nil)   // want "Error return value of `\\([*]encoding/json.Encoder\\).Encode` is not checked$"
+	enc.Encode(nil)       // want "Error return value of `\\([*]encoding/json.Encoder\\).Encode` is not checked$"
 	err = enc.Encode(nil) // nil is safe, but encoding/json.Encoder may return non json related errors
 	_ = err
 
@@ -1184,9 +1184,9 @@ func JSONMarshalErrorUsed() {
 	_ = errs
 
 	// The error is discarded.
-	enc.Encode(1)       // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked"
-	defer enc.Encode(1) // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked"
-	go enc.Encode(1)    // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked"
+	enc.Encode(1)       // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked$"
+	defer enc.Encode(1) // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked$"
+	go enc.Encode(1)    // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked$"
 }
 
 type embeddedSafe struct {
@@ -1343,19 +1343,37 @@ func JSONMarshalPromotedFields() {
 		D int `json:"c"`
 	}{})
 
-	// Names, which are not valid for all Go versions, do not hide fields and
-	// are always checked.
-	_, err = json.Marshal(struct { // want "`encoding/json.Marshal` for unsupported type `chan int` found"
+	// The name `a'b` is not valid, the name of the field is used instead or,
+	// for the versions based on encoding/json/v2, the name `a`. Encoding
+	// therefore only fails with some versions.
+	_, _ = json.Marshal(struct { // want "Error return value of `encoding/json.Marshal` is not checked: unsupported type `chan int` found"
 		promotedChan
 		C int `json:"a'b"`
 	}{})
-	_, err = json.Marshal(struct { // want "`encoding/json.Marshal` for unsupported type `chan int` found"
+	_, err = json.Marshal(struct { // err is checked
+		promotedChan
+		C int `json:"a'b"`
+	}{})
+	_, _ = json.Marshal(struct { // want "Error return value of `encoding/json.Marshal` is not checked: unsupported type `chan int` found"
 		C chan int `json:"a'b"`
 		D int      `json:"C"`
 	}{})
-	_, err = json.Marshal(struct { // want "`encoding/json.Marshal` for unsupported type `chan int` found"
+	_, err = json.Marshal(struct { // err is checked
+		C chan int `json:"a'b"`
+		D int      `json:"C"`
+	}{})
+	_, _ = json.Marshal(struct { // want "Error return value of `encoding/json.Marshal` is not checked: unsupported type `chan int` found"
 		C chan int `json:"a'b"`
 		D int      `json:"a'b"`
+	}{})
+	_, err = json.Marshal(struct { // err is checked
+		C chan int `json:"a'b"`
+		D int      `json:"a'b"`
+	}{})
+	// Without a conflict, encoding fails with all versions.
+	_, err = json.Marshal(struct { // want "`encoding/json.Marshal` for unsupported type `chan int` found"
+		C chan int `json:"a'b"`
+		D int
 	}{})
 
 	// Ambiguous methods are not promoted.
@@ -1495,10 +1513,10 @@ func JSONMarshalFuncLitOperands() error {
 	})).Encode(1) != nil {
 		return err
 	}
-	defer json.NewEncoder(funcWriter(func() { // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked"
+	defer json.NewEncoder(funcWriter(func() { // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked$"
 		_, _ = json.Marshal(1.5) // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `float64` found"
 	})).Encode(1)
-	json.NewEncoder(funcWriter(func() { // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked"
+	json.NewEncoder(funcWriter(func() { // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked$"
 		_, _ = json.Marshal(1.5) // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `float64` found"
 	})).Encode(1)
 
@@ -1529,10 +1547,10 @@ func encoderAndChan() (*json.Encoder, chan int) { return nil, nil }
 func JSONMarshalCallForms() error {
 	enc := json.NewEncoder(ioutil.Discard)
 
-	(enc.Encode(1))              // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked"
-	_ = (enc.Encode(1))          // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked"
-	_ = error(enc.Encode(1))     // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked"
-	_ = (error)((enc.Encode(1))) // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked"
+	(enc.Encode(1))              // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked$"
+	_ = (enc.Encode(1))          // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked$"
+	_ = error(enc.Encode(1))     // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked$"
+	_ = (error)((enc.Encode(1))) // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked$"
 	err := error(enc.Encode(1))
 
 	_ = (*json.Encoder).Encode(enc, 1.5)              // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked: unsafe type `float64` found"
@@ -1543,4 +1561,22 @@ func JSONMarshalCallForms() error {
 		return err
 	}
 	return (error(enc.Encode(1)))
+}
+
+// JSONMarshalNestedCalls contains test cases for JSON calls next to other JSON
+// calls, in nested type conversions and by method expressions in parentheses.
+func JSONMarshalNestedCalls() (error, func()) {
+	enc := json.NewEncoder(ioutil.Discard)
+
+	err, f := enc.Encode(1), func() {
+		_, _ = json.Marshal(1.5) // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `float64` found"
+	}
+	_, _ = err, f
+
+	_ = error(error(enc.Encode(1)))        // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked$"
+	_ = ((*json.Encoder).Encode)(enc, 1.5) // want "Error return value of `\\(\\*encoding/json.Encoder\\).Encode` is not checked: unsafe type `float64` found"
+
+	return enc.Encode(1), func() {
+		_, _ = json.Marshal(1.5) // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `float64` found"
+	}
 }

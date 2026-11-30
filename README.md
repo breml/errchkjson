@@ -92,8 +92,9 @@ For structs, only the fields, which are encoded, are relevant. These are the exp
 exported fields promoted from embedded structs (even if the type of the embedded struct is unexported). If multiple
 fields use the same JSON object name, the conflict is resolved using the Go embedding rules (the less nested
 field wins, otherwise a field with an explicit JSON name wins, otherwise all of these fields are ignored).
-Fields, which are handled differently depending on the Go version (e.g. because of a JSON name containing
-quotes), are always checked and do not hide other fields.
+Some fields are handled differently depending on the Go version (e.g. because of a JSON name containing quotes or
+the `inline` or `embed` option). Such a field is relevant, if at least one supported Go version encodes it, see
+[Go 1.27 and later](#go-127-and-later).
 
 ### Unsafe
 
@@ -135,9 +136,11 @@ forbidden, because such a value is expected to contain a value of the forbidden 
 which then fails at runtime. Arrays of length 0 are encoded without considering the element type
 and are therefore not forbidden.
 
-For structs, the check stops at the first unsafe or forbidden field. Recursive types, marshaler interfaces
-implemented with a pointer receiver and fields promoted from embedded structs of unexported types are an
-exception. They are only considered, if the checked type is safe otherwise.
+For structs, the check stops at the first unsafe or forbidden field. A field, which is only unsafe because some
+Go versions do not encode its forbidden type, does not stop the check for forbidden fields. Recursive types,
+marshaler interfaces implemented with a pointer receiver and fields promoted from embedded structs of unexported
+types are an exception. They are only considered, if the checked type is safe otherwise or if it is only unsafe,
+because some Go versions do not encode a forbidden type. In the latter case, only forbidden types are reported.
 
 ### Go 1.27 and later
 
@@ -145,7 +148,9 @@ As of Go 1.27, [`encoding/json`](https://pkg.go.dev/encoding/json) is implemente
 [`encoding/json/v2`](https://pkg.go.dev/encoding/json/v2), because the experiment `GOEXPERIMENT=jsonv2`
 is enabled by default (it can still be disabled with `GOEXPERIMENT=nojsonv2`). The behavior of
 `encoding/json` therefore depends on the Go version (and `GOEXPERIMENT`) used to build a program. `errchkjson` can not know this
-and therefore considers a type unsafe, if encoding it can fail with any supported Go version.
+and therefore considers a type unsafe, if encoding it can fail with any supported Go version. A type is only
+forbidden, if encoding it fails with all of them: if a field of a forbidden type is not encoded by some Go versions
+(e.g. because it is hidden by an other field), the struct is unsafe instead.
 In addition to the above rules, the following is considered unsafe:
 
 * Types implementing the `MarshalJSONTo(*jsontext.Encoder) error` method (`json.MarshalerTo` of `encoding/json/v2`)

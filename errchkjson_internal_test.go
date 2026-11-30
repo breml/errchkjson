@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 	"testing"
 )
@@ -168,5 +169,54 @@ func TestFormatOptionWithValue(t *testing.T) {
 				t.Errorf("formatOptionWithValue(%q) = %q, %t, want %q, %t", tc.tag, option, ok, tc.wantOption, tc.wantOK)
 			}
 		})
+	}
+}
+
+func TestParseJSONTagV1(t *testing.T) {
+	type want struct {
+		name    string // "-" if the tag does not contain a valid name.
+		options []string
+	}
+	tests := []struct {
+		tag    string
+		legacy string // name for legacyV1, which does not return options.
+		go126  want
+		go127  want
+	}{
+		{tag: "", legacy: "-", go126: want{name: "-"}, go127: want{name: "-"}},
+		{tag: "a", legacy: "a", go126: want{name: "a"}, go127: want{name: "a"}},
+		{tag: "a/1,embed", legacy: "a/1", go126: want{"a/1", []string{"embed"}}, go127: want{"a/1", []string{"embed"}}},
+		{tag: ",inline,omitzero", legacy: "-", go126: want{"-", []string{"inline", "omitzero"}}, go127: want{"-", []string{"inline", "omitzero"}}},
+		// Malformed names.
+		{tag: "a'b", legacy: "-", go126: want{"a", []string{""}}, go127: want{"a", []string{""}}},
+		{tag: "'a,embed'", legacy: "-", go126: want{name: "a,embed"}, go127: want{"-", []string{"", "embed"}}},
+		{tag: "''", legacy: "-", go126: want{name: ""}, go127: want{name: "-"}},
+		{tag: `\a,embed`, legacy: "-", go126: want{"-", []string{"embed"}}, go127: want{"-", []string{"embed"}}},
+		{tag: "a\xff", legacy: "-", go126: want{name: "a�"}, go127: want{name: "a�"}},
+		// Quoted and malformed options.
+		{tag: ",'inline'", legacy: "-", go126: want{"-", []string{"inline"}}, go127: want{"-", []string{""}}},
+		{tag: ",'x,embed'", legacy: "-", go126: want{"-", []string{"x,embed"}}, go127: want{"-", []string{"", "embed"}}},
+		{tag: ",embed:x", legacy: "-", go126: want{"-", []string{"", "embed"}}, go127: want{"-", []string{"", "embed"}}},
+		{tag: ",,embed,", legacy: "-", go126: want{"-", []string{"", "embed"}}, go127: want{"-", []string{"", "embed"}}},
+		// Values are not options, unless they are malformed.
+		{tag: ",case:embed", legacy: "-", go126: want{"-", []string{"case"}}, go127: want{"-", []string{"case"}}},
+		{tag: ",case:'embed'", legacy: "-", go126: want{"-", []string{"case"}}, go127: want{"-", []string{"", "case"}}},
+		{tag: ",format:'x,embed'", legacy: "-", go126: want{"-", []string{"format"}}, go127: want{"-", []string{"format"}}},
+		{tag: ",format:'x,embed", legacy: "-", go126: want{"-", []string{"", "embed", "format"}}, go127: want{"-", []string{"", "embed", "format"}}},
+		{tag: ",format:''embed", legacy: "-", go126: want{"-", []string{"embed", "format"}}, go127: want{"-", []string{"", "format"}}},
+		{tag: ",embed:format:x", legacy: "-", go126: want{"-", []string{"", "embed"}}, go127: want{"-", []string{"", "embed"}}},
+	}
+	for _, tc := range tests {
+		for version, want := range map[goVersions]want{legacyV1: {name: tc.legacy}, go126: tc.go126, go127: tc.go127} {
+			t.Run(fmt.Sprintf("%s/%d", tc.tag, version), func(t *testing.T) {
+				name, hasName, options := parseJSONTagV1(tc.tag, version)
+				if hasName != (want.name != "-") || (hasName && name != want.name) {
+					t.Errorf("parseJSONTagV1(%q) name = %q, %t, want %q", tc.tag, name, hasName, want.name)
+				}
+				if got := slices.Sorted(maps.Keys(options)); !slices.Equal(got, want.options) {
+					t.Errorf("parseJSONTagV1(%q) options = %q, want %q", tc.tag, got, want.options)
+				}
+			})
+		}
 	}
 }

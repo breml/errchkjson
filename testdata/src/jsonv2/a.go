@@ -218,13 +218,13 @@ func JSONv2MarshalSafeTypes() {
 	_ = err
 
 	var buf bytes.Buffer
-	_ = json.MarshalWrite(&buf, b)   // want "Error return value of `encoding/json/v2.MarshalWrite` is not checked"
-	json.MarshalWrite(&buf, b)       // want "Error return value of `encoding/json/v2.MarshalWrite` is not checked"
+	_ = json.MarshalWrite(&buf, b)   // want "Error return value of `encoding/json/v2.MarshalWrite` is not checked$"
+	json.MarshalWrite(&buf, b)       // want "Error return value of `encoding/json/v2.MarshalWrite` is not checked$"
 	err = json.MarshalWrite(&buf, b) // safe, but the io.Writer may return an error
 	_ = err
 
 	enc := jsontext.NewEncoder(io.Discard)
-	_ = json.MarshalEncode(enc, b)   // want "Error return value of `encoding/json/v2.MarshalEncode` is not checked"
+	_ = json.MarshalEncode(enc, b)   // want "Error return value of `encoding/json/v2.MarshalEncode` is not checked$"
 	err = json.MarshalEncode(enc, b) // safe, but the jsontext.Encoder may return an error
 	_ = err
 }
@@ -923,8 +923,8 @@ func JSONv2MarshalErrorTargets() {
 func JSONv2MarshalMultiValueArgument() {
 	var err error
 
-	_ = json.MarshalWrite(writerAndBool())   // want "Error return value of `encoding/json/v2.MarshalWrite` is not checked"
-	json.MarshalWrite(writerAndBool())       // want "Error return value of `encoding/json/v2.MarshalWrite` is not checked"
+	_ = json.MarshalWrite(writerAndBool())   // want "Error return value of `encoding/json/v2.MarshalWrite` is not checked$"
+	json.MarshalWrite(writerAndBool())       // want "Error return value of `encoding/json/v2.MarshalWrite` is not checked$"
 	err = json.MarshalWrite(writerAndBool()) // safe, but the io.Writer may return an error
 	_ = err
 	fmt.Print(json.MarshalWrite(writerAndBool())) // err is passed as argument
@@ -935,7 +935,7 @@ func JSONv2MarshalMultiValueArgument() {
 
 	_ = json.MarshalWrite(writerAndChan()) // want "`encoding/json/v2.MarshalWrite` for unsupported type `chan int` found"
 
-	_ = json.MarshalEncode(encoderAndBool()) // want "Error return value of `encoding/json/v2.MarshalEncode` is not checked"
+	_ = json.MarshalEncode(encoderAndBool()) // want "Error return value of `encoding/json/v2.MarshalEncode` is not checked$"
 
 	_, _ = json.Marshal(boolAndOptions())   // want "Error return value of `encoding/json/v2.Marshal` is not checked: options passed, safety of the encoding can not be determined"
 	_, err = json.Marshal(boolAndOptions()) // err is checked, no report about a safe argument
@@ -2386,7 +2386,7 @@ func JSONv2MarshalConstants() {
 	_ = err
 	_, err = json.Marshal(float32(floatConst)) // want "Error return value of `encoding/json/v2.Marshal` is checked but passed argument is safe"
 	_ = err
-	_ = json.MarshalWrite(&buf, "hello") // want "Error return value of `encoding/json/v2.MarshalWrite` is not checked"
+	_ = json.MarshalWrite(&buf, "hello") // want "Error return value of `encoding/json/v2.MarshalWrite` is not checked$"
 
 	// A string constant with invalid UTF-8 fails.
 	_, _ = json.Marshal(invalidString) // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe type `jsonv2.constString` found"

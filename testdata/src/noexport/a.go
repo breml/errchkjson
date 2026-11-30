@@ -65,3 +65,18 @@ func JSONMarshalStructWithNestedStructWithoutExportedFields() {
 	_, err = json.Marshal(withNestedStructWithoutExportedFields)
 	_ = err
 }
+
+type recursiveEmbedded struct {
+	N *recursiveEmbedded
+}
+
+// JSONMarshalRecursiveStructWithoutExportedFields contains a struct without
+// exported fields, which is recursive because of a promoted field.
+func JSONMarshalRecursiveStructWithoutExportedFields() {
+	var err error
+
+	_, _ = json.Marshal(struct{ recursiveEmbedded }{})   // want "Error argument passed to `encoding/json.Marshal` does not contain any exported field" "Error return value of `encoding/json.Marshal` is not checked: unsafe recursive type `noexport.recursiveEmbedded` found"
+	_, _ = json.Marshal(&struct{ recursiveEmbedded }{})  // want "Error argument passed to `encoding/json.Marshal` does not contain any exported field" "Error return value of `encoding/json.Marshal` is not checked: unsafe recursive type `noexport.recursiveEmbedded` found"
+	_, err = json.Marshal(struct{ recursiveEmbedded }{}) // want "Error argument passed to `encoding/json.Marshal` does not contain any exported field"
+	_ = err
+}
