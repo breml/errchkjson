@@ -218,13 +218,13 @@ func JSONv2MarshalSafeTypes() {
 	_ = err
 
 	var buf bytes.Buffer
-	_ = json.MarshalWrite(&buf, b)   // want "Error return value of `encoding/json/v2.MarshalWrite` is not checked"
-	json.MarshalWrite(&buf, b)       // want "Error return value of `encoding/json/v2.MarshalWrite` is not checked"
+	_ = json.MarshalWrite(&buf, b)   // want "Error return value of `encoding/json/v2.MarshalWrite` is not checked$"
+	json.MarshalWrite(&buf, b)       // want "Error return value of `encoding/json/v2.MarshalWrite` is not checked$"
 	err = json.MarshalWrite(&buf, b) // safe, but the io.Writer may return an error
 	_ = err
 
 	enc := jsontext.NewEncoder(io.Discard)
-	_ = json.MarshalEncode(enc, b)   // want "Error return value of `encoding/json/v2.MarshalEncode` is not checked"
+	_ = json.MarshalEncode(enc, b)   // want "Error return value of `encoding/json/v2.MarshalEncode` is not checked$"
 	err = json.MarshalEncode(enc, b) // safe, but the jsontext.Encoder may return an error
 	_ = err
 }
@@ -923,8 +923,8 @@ func JSONv2MarshalErrorTargets() {
 func JSONv2MarshalMultiValueArgument() {
 	var err error
 
-	_ = json.MarshalWrite(writerAndBool())   // want "Error return value of `encoding/json/v2.MarshalWrite` is not checked"
-	json.MarshalWrite(writerAndBool())       // want "Error return value of `encoding/json/v2.MarshalWrite` is not checked"
+	_ = json.MarshalWrite(writerAndBool())   // want "Error return value of `encoding/json/v2.MarshalWrite` is not checked$"
+	json.MarshalWrite(writerAndBool())       // want "Error return value of `encoding/json/v2.MarshalWrite` is not checked$"
 	err = json.MarshalWrite(writerAndBool()) // safe, but the io.Writer may return an error
 	_ = err
 	fmt.Print(json.MarshalWrite(writerAndBool())) // err is passed as argument
@@ -935,7 +935,7 @@ func JSONv2MarshalMultiValueArgument() {
 
 	_ = json.MarshalWrite(writerAndChan()) // want "`encoding/json/v2.MarshalWrite` for unsupported type `chan int` found"
 
-	_ = json.MarshalEncode(encoderAndBool()) // want "Error return value of `encoding/json/v2.MarshalEncode` is not checked"
+	_ = json.MarshalEncode(encoderAndBool()) // want "Error return value of `encoding/json/v2.MarshalEncode` is not checked$"
 
 	_, _ = json.Marshal(boolAndOptions())   // want "Error return value of `encoding/json/v2.Marshal` is not checked: options passed, safety of the encoding can not be determined"
 	_, err = json.Marshal(boolAndOptions()) // err is checked, no report about a safe argument
@@ -1403,9 +1403,10 @@ func JSONv2MarshalRecursiveTypes() {
 	_, err = json.Marshal(ri) // want "Error return value of `encoding/json/v2.Marshal` is checked but passed argument is safe"
 	_ = err
 
-	// encoding/json is unchanged (known false negative, see
-	// https://github.com/breml/errchkjson/issues/94).
-	_, err = stdjson.Marshal(n) // want "Error return value of `encoding/json.Marshal` is checked but passed argument is safe"
+	// Recursive types are unsafe for encoding/json as well, see
+	// https://github.com/breml/errchkjson/issues/94.
+	_, _ = stdjson.Marshal(n)   // want "Error return value of `encoding/json.Marshal` is not checked: unsafe recursive type `jsonv2.node` found"
+	_, err = stdjson.Marshal(n) // err is checked
 	_ = err
 }
 
@@ -2385,7 +2386,7 @@ func JSONv2MarshalConstants() {
 	_ = err
 	_, err = json.Marshal(float32(floatConst)) // want "Error return value of `encoding/json/v2.Marshal` is checked but passed argument is safe"
 	_ = err
-	_ = json.MarshalWrite(&buf, "hello") // want "Error return value of `encoding/json/v2.MarshalWrite` is not checked"
+	_ = json.MarshalWrite(&buf, "hello") // want "Error return value of `encoding/json/v2.MarshalWrite` is not checked$"
 
 	// A string constant with invalid UTF-8 fails.
 	_, _ = json.Marshal(invalidString) // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe type `jsonv2.constString` found"
@@ -2655,4 +2656,61 @@ func JSONv2MarshalRecursiveTypesVersions() {
 	_, _ = json.Marshal(outer)    // want "`encoding/json/v2.Marshal` for unsupported struct tag option `format:x` on field `A` found: invalid value for type `\\*jsonv2.cycleVersionsA`"
 	_, err := json.Marshal(outer) // want "`encoding/json/v2.Marshal` for unsupported struct tag option `format:x` on field `A` found: invalid value for type `\\*jsonv2.cycleVersionsA`"
 	_ = err
+}
+
+// runFuncV2 calls the passed function.
+func runFuncV2(f func()) { f() }
+
+// JSONv2MarshalFuncLit contains test cases for JSON calls inside function
+// literals (see https://github.com/breml/errchkjson/issues/95).
+func JSONv2MarshalFuncLit(w io.Writer) {
+	var f float64
+
+	runFuncV2(func() {
+		_, _ = json.Marshal(f) // want "Error return value of `encoding/json/v2.Marshal` is not checked: unsafe type `float64` found"
+	})
+
+	runFuncV2(func() {
+		_ = json.MarshalWrite(w, f) // want "Error return value of `encoding/json/v2.MarshalWrite` is not checked: unsafe type `float64` found"
+	})
+
+	defer func() {
+		enc := jsontext.NewEncoder(w)
+		_ = json.MarshalEncode(enc, f) // want "Error return value of `encoding/json/v2.MarshalEncode` is not checked: unsafe type `float64` found"
+	}()
+}
+
+// JSONv2MarshalErrorUsed contains test cases, where the error of a JSON call
+// is used, but not assigned to a variable or passed as argument (see
+// https://github.com/breml/errchkjson/issues/96).
+func JSONv2MarshalErrorUsed(w io.Writer) {
+	enc := jsontext.NewEncoder(w)
+	var f float64
+	var errs []error
+	ch := make(chan error, 1)
+
+	if json.MarshalWrite(w, f) != nil { // the error is compared
+		return
+	}
+	switch json.MarshalWrite(w, f) { // the error is used as switch tag
+	case nil:
+	}
+	errs = append(errs, json.MarshalWrite(w, f)) // the error is stored
+	ch <- json.MarshalWrite(w, f)                // the error is sent
+	_ = map[string]error{"a": json.MarshalEncode(enc, f)}
+	_ = errs
+
+	// The error is discarded.
+	json.MarshalWrite(w, f)       // want "Error return value of `encoding/json/v2.MarshalWrite` is not checked: unsafe type `float64` found"
+	defer json.MarshalWrite(w, f) // want "Error return value of `encoding/json/v2.MarshalWrite` is not checked: unsafe type `float64` found"
+}
+
+// JSONMarshalPtrMarshalJSONTo contains test cases for encoding/json with
+// MarshalJSONTo methods with a pointer receiver, which are only called for
+// addressable values (see https://github.com/breml/errchkjson/issues/92).
+func JSONMarshalPtrMarshalJSONTo() {
+	var v ptrMarshalJSONTo
+	_, err := stdjson.Marshal(v) // want "Error return value of `encoding/json.Marshal` is checked but passed argument is safe"
+	_ = err
+	_, _ = stdjson.Marshal(&v) // want "Error return value of `encoding/json.Marshal` is not checked: unsafe type `jsonv2.ptrMarshalJSONTo` found"
 }

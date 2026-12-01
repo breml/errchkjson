@@ -29,115 +29,115 @@ var _ json.Marshaler = marshalJSON(struct{}{})
 func JSONMarshalSafeTypesWithNoSafe() {
 	var err error
 
-	_, _ = json.Marshal(nil)   // want "Error return value of `encoding/json.Marshal` is not checked"
-	json.Marshal(nil)          // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(nil)   // want "Error return value of `encoding/json.Marshal` is not checked$"
+	json.Marshal(nil)          // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(nil) // nil is safe, but omit-safe is set
 	_ = err
 	fmt.Print(json.Marshal(nil)) // nil is safe, error is passed as argument
 
-	_, _ = json.MarshalIndent(nil, "", " ")   // want "Error return value of `encoding/json.MarshalIndent` is not checked"
-	json.MarshalIndent(nil, "", " ")          // want "Error return value of `encoding/json.MarshalIndent` is not checked"
+	_, _ = json.MarshalIndent(nil, "", " ")   // want "Error return value of `encoding/json.MarshalIndent` is not checked$"
+	json.MarshalIndent(nil, "", " ")          // want "Error return value of `encoding/json.MarshalIndent` is not checked$"
 	_, err = json.MarshalIndent(nil, "", " ") // nil is safe, but omit-safe is set
 	_ = err
 
 	enc := json.NewEncoder(ioutil.Discard)
-	_ = enc.Encode(nil)   // want "Error return value of `\\([*]encoding/json.Encoder\\).Encode` is not checked"
-	enc.Encode(nil)       // want "Error return value of `\\([*]encoding/json.Encoder\\).Encode` is not checked"
+	_ = enc.Encode(nil)   // want "Error return value of `\\([*]encoding/json.Encoder\\).Encode` is not checked$"
+	enc.Encode(nil)       // want "Error return value of `\\([*]encoding/json.Encoder\\).Encode` is not checked$"
 	err = enc.Encode(nil) // nil is safe, but omit-safe is set
 	_ = err
 
 	var b bool
-	_, _ = json.Marshal(b)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(b)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(b) // bool is safe, but omit-safe is set
 	_ = err
 
 	var i int
-	_, _ = json.Marshal(i)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(i)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(i) // int is safe, but omit-safe is set
 	_ = err
 
 	var i8 int8
-	_, _ = json.Marshal(i8)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(i8)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(i8) // int8 is safe, but omit-safe is set
 	_ = err
 
 	var i16 int16
-	_, _ = json.Marshal(i16)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(i16)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(i16) // int16 is safe, but omit-safe is set
 	_ = err
 
 	var i32 int32
-	_, _ = json.Marshal(i32)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(i32)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(i32) // int32 / rune is safe, but omit-safe is set
 	_ = err
 
 	var i64 int64
-	_, _ = json.Marshal(i64)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(i64)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(i64) // int64 is safe, but omit-safe is set
 	_ = err
 
 	var ui uint
-	_, _ = json.Marshal(ui)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(ui)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(ui) // uint is safe, but omit-safe is set
 	_ = err
 
 	var ui8 uint8
-	_, _ = json.Marshal(ui8)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(ui8)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(ui8) // uint8 is safe, but omit-safe is set
 	_ = err
 
 	var ui16 uint16
-	_, _ = json.Marshal(ui16)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(ui16)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(ui16) // uint16 is safe, but omit-safe is set
 	_ = err
 
 	var ui32 uint32
-	_, _ = json.Marshal(ui32)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(ui32)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(ui32) // uint32 is safe, but omit-safe is set
 	_ = err
 
 	var ui64 uint64
-	_, _ = json.Marshal(ui64)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(ui64)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(ui64) // uint64 is safe, but omit-safe is set
 	_ = err
 
 	var uiptr uintptr
-	_, _ = json.Marshal(uiptr)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(uiptr)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(uiptr) // uintptr is safe, but omit-safe is set
 	_ = err
 
 	var str string
-	_, _ = json.Marshal(str)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(str)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(str) // string is safe, but omit-safe is set
 	_ = err
 
 	var strSlice []string
-	_, _ = json.Marshal(strSlice)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(strSlice)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(strSlice) // []string is safe, but omit-safe is set
 	_ = err
 
 	var intSlice []int
-	_, _ = json.Marshal(intSlice)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(intSlice)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(intSlice) // []int is safe, but omit-safe is set
 	_ = err
 
 	var boolSlice []bool
-	_, _ = json.Marshal(boolSlice)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(boolSlice)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(boolSlice) // []bool is safe, but omit-safe is set
 	_ = err
 
 	var strArray [10]string
-	_, _ = json.Marshal(strArray)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(strArray)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(strArray) // [10]string is safe, but omit-safe is set
 	_ = err
 
 	var intArray [10]int
-	_, _ = json.Marshal(intArray)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(intArray)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(intArray) // [10]int is safe, but omit-safe is set
 	_ = err
 
 	var boolArray [10]bool
-	_, _ = json.Marshal(boolArray)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(boolArray)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(boolArray) // [10]bool is safe, but omit-safe is set
 	_ = err
 
@@ -156,7 +156,7 @@ func JSONMarshalSafeTypesWithNoSafe() {
 		Uintptr uintptr
 		String  string
 	}
-	_, _ = json.Marshal(basicStruct)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(basicStruct)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(basicStruct) // struct containing only safe basic types is safe, but omit-safe is set
 	_ = err
 
@@ -175,37 +175,37 @@ func JSONMarshalSafeTypesWithNoSafe() {
 		Uintptr *uintptr
 		String  *string
 	}
-	_, _ = json.Marshal(ptrStruct)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(ptrStruct)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(ptrStruct) // struct containing pointer to only safe basic types is safe, but omit-safe is set
 	_ = err
 
 	var mapStrStr map[string]string
-	_, _ = json.Marshal(mapStrStr)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(mapStrStr)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(mapStrStr) // map[string]string is safe, but omit-safe is set
 	_ = err
 
 	var mapStrInt map[string]int
-	_, _ = json.Marshal(mapStrInt)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(mapStrInt)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(mapStrInt) // map[string]int is safe, but omit-safe is set
 	_ = err
 
 	var mapStrBool map[string]bool
-	_, _ = json.Marshal(mapStrBool)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(mapStrBool)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(mapStrBool) // map[string]bool is safe, but omit-safe is set
 	_ = err
 
 	var mapIntStr map[int]string
-	_, _ = json.Marshal(mapIntStr)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(mapIntStr)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(mapIntStr) // map[int]string is safe, but omit-safe is set
 	_ = err
 
 	var mapIntInt map[int]int
-	_, _ = json.Marshal(mapIntInt)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(mapIntInt)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(mapIntInt) // map[int]int is safe, but omit-safe is set
 	_ = err
 
 	var mapIntBool map[int]bool
-	_, _ = json.Marshal(mapIntBool)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(mapIntBool)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(mapIntBool) // map[int]bool is safe, but omit-safe is set
 	_ = err
 
@@ -253,7 +253,7 @@ func JSONMarshalSafeTypesWithNoSafe() {
 
 		InnerStruct innerStruct
 	}
-	_, _ = json.Marshal(outerStruct)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(outerStruct)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(outerStruct) // struct with only safe types is safe, but omit-safe is set
 	_ = err
 }
@@ -353,7 +353,7 @@ func JSONMarshalSafeStructWithUnexportedFieldsWithNoSafe() {
 	_ = unexportedInStruct.ch
 	_ = unexportedInStruct.unsafePtr
 	_ = unexportedInStruct.mapStructStr[structKey{1}]
-	_, _ = json.Marshal(unexportedInStruct)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(unexportedInStruct)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(unexportedInStruct) // struct containing unsafe but unexported fields is safe
 	_ = err
 }
@@ -395,7 +395,7 @@ func JSONMarshalSafeStructWithOmittedFieldsWithNoSafe() {
 		MapStructStr map[structKey]string `json:"-"` // invalid exported but omitted
 	}
 	_ = omitInStruct.MapStructStr[structKey{1}]
-	_, _ = json.Marshal(omitInStruct)   // want "Error return value of `encoding/json.Marshal` is not checked"
+	_, _ = json.Marshal(omitInStruct)   // want "Error return value of `encoding/json.Marshal` is not checked$"
 	_, err = json.Marshal(omitInStruct) // struct containing unsafe but omitted, exported fields is safe, but omit-safe is set
 	_ = err
 }

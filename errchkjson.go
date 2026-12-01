@@ -59,21 +59,31 @@ func (e *errchkjson) inspect(pass *analysis.Pass, n ast.Node) bool {
 	switch n := n.(type) {
 	case *ast.ReturnStmt:
 		// if the error is returned, it is the caller's responsibility to check
-		// the return value.
+		// the return value. The call itself is therefore not checked, but
+		// function literals and nested calls are.
+		for _, result := range n.Results {
+			if ce, _, _, ok := jsonFuncCall(pass, result); ok {
+				e.inspectCall(pass, ce)
+				continue
+			}
+			e.inspectExprs(pass, result)
+		}
 		return false
+
+	case *ast.ExprStmt:
+		return !e.inspectJSONCall(pass, n.X, blankIdentifier)
+
+	case *ast.DeferStmt:
+		return !e.inspectJSONCall(pass, n.Call, blankIdentifier)
+
+	case *ast.GoStmt:
+		return !e.inspectJSONCall(pass, n.Call, blankIdentifier)
 
 	case *ast.CallExpr:
-		fn, _ := typeutil.Callee(pass.TypesInfo, n).(*types.Func)
-		if fn == nil {
-			return true
-		}
-
-		if jf, ok := jsonFuncs[fn.FullName()]; ok {
-			e.handleJSONMarshal(pass, n, fn.FullName(), jf, blankIdentifier)
-		} else {
-			e.inspectArgs(pass, n.Args)
-		}
-		return false
+		// A JSON call in any other position than a statement or an
+		// assignment (e.g. a function argument, a comparison, a switch tag
+		// or an element of a composite literal) uses the returned error.
+		return !e.inspectJSONCall(pass, n, errorUsed)
 
 	case *ast.AssignStmt:
 		return e.inspectAssignment(pass, n.Lhs, n.Rhs, false)
@@ -94,18 +104,20 @@ func (e *errchkjson) inspect(pass *analysis.Pass, n ast.Node) bool {
 // returns false, if the children of the assignment must not be inspected.
 func (e *errchkjson) inspectAssignment(pass *analysis.Pass, lhs []ast.Expr, rhs []ast.Expr, valueSpec bool) bool {
 	if len(rhs) == 1 {
-		ce, fnName, jf, ok := jsonFuncCall(pass, rhs[0])
+		_, _, jf, ok := jsonFuncCall(pass, rhs[0])
 		if !ok || len(lhs) <= jf.errIdx {
 			return true
 		}
-		// For backwards compatibility, var declarations are not handled for
-		// encoding/json.Marshal and encoding/json.MarshalIndent, because this
-		// would add new findings (error checked but argument is safe).
-		if valueSpec && !jf.v2 && !jf.alwaysOmitSafe {
-			return true
+		errorTarget := evaluateMarshalErrorTarget(lhs[jf.errIdx])
+		// For backwards compatibility, var declarations of
+		// encoding/json.Marshal and encoding/json.MarshalIndent are not
+		// reported, if the error is checked but the argument is safe, because
+		// this would add new findings.
+		if valueSpec && !jf.v2 && !jf.alwaysOmitSafe && errorTarget == variableAssignment {
+			errorTarget = errorUsed
 		}
-		e.handleJSONMarshal(pass, ce, fnName, jf, evaluateMarshalErrorTarget(lhs[jf.errIdx]))
-		e.inspectExprs(pass, lhs)
+		e.inspectJSONCall(pass, rhs[0], errorTarget)
+		e.inspectExprs(pass, lhs...)
 		return false
 	}
 
@@ -116,23 +128,40 @@ func (e *errchkjson) inspectAssignment(pass *analysis.Pass, lhs []ast.Expr, rhs 
 	// Multi-value assignment (e.g. `n, err := 0, json.MarshalWrite(w, v)`),
 	// only functions returning a single value (the error) are possible.
 	for i, expr := range rhs {
-		ce, fnName, jf, ok := jsonFuncCall(pass, expr)
+		_, _, jf, ok := jsonFuncCall(pass, expr)
 		if ok && jf.errIdx == 0 {
-			e.handleJSONMarshal(pass, ce, fnName, jf, evaluateMarshalErrorTarget(lhs[i]))
+			e.inspectJSONCall(pass, expr, evaluateMarshalErrorTarget(lhs[i]))
 			continue
 		}
-		ast.Inspect(expr, func(n ast.Node) bool {
-			return e.inspect(pass, n)
-		})
+		e.inspectExprs(pass, expr)
 	}
-	e.inspectExprs(pass, lhs)
+	e.inspectExprs(pass, lhs...)
 	return false
 }
 
-// inspectExprs inspects the given expressions. It is used for the left-hand
-// side of an assignment (e.g. an index expression), whose children are not
-// inspected again, after the assignment has been handled.
-func (e *errchkjson) inspectExprs(pass *analysis.Pass, exprs []ast.Expr) {
+// inspectJSONCall checks expr, if it is a call of one of the JSON encoding
+// functions, and inspects the operands of the call. It returns false without
+// inspecting anything, if expr is not such a call.
+func (e *errchkjson) inspectJSONCall(pass *analysis.Pass, expr ast.Expr, errorTarget marshalErrorTarget) bool {
+	ce, fnName, jf, ok := jsonFuncCall(pass, expr)
+	if !ok {
+		return false
+	}
+	e.handleJSONMarshal(pass, ce, fnName, jf, errorTarget)
+	e.inspectCall(pass, ce)
+	return true
+}
+
+// inspectCall inspects the called function (including the receiver of a
+// method) and the arguments of the call ce, but not the call itself.
+func (e *errchkjson) inspectCall(pass *analysis.Pass, ce *ast.CallExpr) {
+	e.inspectExprs(pass, ce.Fun)
+	e.inspectExprs(pass, ce.Args...)
+}
+
+// inspectExprs inspects the given expressions. Function literals are inspected
+// like any other code.
+func (e *errchkjson) inspectExprs(pass *analysis.Pass, exprs ...ast.Expr) {
 	for _, expr := range exprs {
 		ast.Inspect(expr, func(n ast.Node) bool {
 			return e.inspect(pass, n)
@@ -141,9 +170,13 @@ func (e *errchkjson) inspectExprs(pass *analysis.Pass, exprs []ast.Expr) {
 }
 
 // jsonFuncCall reports, if expr is a call of one of the JSON encoding
-// functions checked by errchkjson.
+// functions checked by errchkjson. Parentheses and type conversions (e.g.
+// `error(enc.Encode(v))`) around the call are ignored.
 func jsonFuncCall(pass *analysis.Pass, expr ast.Expr) (*ast.CallExpr, string, jsonFunc, bool) {
-	ce, ok := expr.(*ast.CallExpr)
+	ce, ok := ast.Unparen(expr).(*ast.CallExpr)
+	for ok && len(ce.Args) == 1 && pass.TypesInfo.Types[ce.Fun].IsType() {
+		ce, ok = ast.Unparen(ce.Args[0]).(*ast.CallExpr)
+	}
 	if !ok {
 		return nil, "", jsonFunc{}, false
 	}
@@ -152,6 +185,14 @@ func jsonFuncCall(pass *analysis.Pass, expr ast.Expr) (*ast.CallExpr, string, js
 		return nil, "", jsonFunc{}, false
 	}
 	jf, ok := jsonFuncs[fn.FullName()]
+	if sel, isSel := ast.Unparen(ce.Fun).(*ast.SelectorExpr); ok && isSel {
+		if selection := pass.TypesInfo.Selections[sel]; selection != nil && selection.Kind() == types.MethodExpr {
+			// The first argument of a method expression (e.g.
+			// `(*json.Encoder).Encode(enc, v)`) is the receiver.
+			jf.argIdx++
+			jf.methodExpr = true
+		}
+	}
 	return ce, fn.FullName(), jf, ok
 }
 
@@ -169,7 +210,7 @@ type marshalErrorTarget int
 const (
 	blankIdentifier    = iota // the returned error from the JSON marshal function is assigned to the blank identifier "_".
 	variableAssignment        // the returned error from the JSON marshal function is assigned to a variable.
-	functionArgument          // the returned error from the JSON marshal function is passed to an other function as argument.
+	errorUsed                 // the returned error from the JSON marshal function is used in any other way (e.g. passed to an other function as argument, compared or stored).
 )
 
 // jsonFunc describes a JSON encoding function, which is checked by errchkjson.
@@ -179,6 +220,7 @@ type jsonFunc struct {
 	alwaysOmitSafe bool // the function may return errors not related to the encoded type (e.g. from an io.Writer).
 	v2             bool // the function is part of encoding/json/v2.
 	encoderOpts    bool // the encoding is affected by the options of the passed jsontext.Encoder.
+	methodExpr     bool // the function is called by a method expression, the first argument is the receiver.
 }
 
 var jsonFuncs = map[string]jsonFunc{
@@ -191,7 +233,7 @@ var jsonFuncs = map[string]jsonFunc{
 }
 
 func (e *errchkjson) handleJSONMarshal(pass *analysis.Pass, ce *ast.CallExpr, fnName string, jf jsonFunc, errorTarget marshalErrorTarget) {
-	argTypes := callArgTypes(pass, ce, jf.v2)
+	argTypes := callArgTypes(pass, ce, jf.v2 || jf.methodExpr)
 	if len(argTypes) <= jf.argIdx {
 		return
 	}
@@ -199,6 +241,7 @@ func (e *errchkjson) handleJSONMarshal(pass *analysis.Pass, ce *ast.CallExpr, fn
 	omitSafe := e.omitSafe || jf.alwaysOmitSafe
 
 	var err error
+	var noExported bool
 	if jf.v2 && len(argTypes) > jf.argIdx+1 {
 		// Options (e.g. json.WithMarshalers) can change the encoding of any type,
 		// therefore the safety of the encoding can not be determined.
@@ -213,11 +256,13 @@ func (e *errchkjson) handleJSONMarshal(pass *analysis.Pass, ce *ast.CallExpr, fn
 			return
 		}
 
+		isPtr := false
 		if p, ok := t.(*types.Pointer); ok {
 			t = p.Elem()
+			isPtr = true
 		}
 
-		err = e.jsonSafe(t, 0, newSafeState(jf.v2))
+		err, noExported = e.jsonSafeArg(t, isPtr, jf.v2)
 		if jf.v2 && err != nil && safeConstantArgV2(pass, ce, jf, t) {
 			err = nil
 		}
@@ -229,13 +274,13 @@ func (e *errchkjson) handleJSONMarshal(pass *analysis.Pass, ce *ast.CallExpr, fn
 		}
 	}
 
+	if noExported {
+		pass.Reportf(ce.Pos(), "Error argument passed to `%s` does not contain any exported field", fnName)
+	}
 	if err != nil {
-		if _, ok := err.(unsupported); ok {
+		if isUnsupported(err) {
 			pass.Reportf(ce.Pos(), "`%s` for %v", fnName, err)
 			return
-		}
-		if _, ok := err.(noexported); ok {
-			pass.Reportf(ce.Pos(), "Error argument passed to `%s` does not contain any exported field", fnName)
 		}
 		// Only care about unsafe types if they are assigned to the blank identifier.
 		if errorTarget == blankIdentifier {
@@ -297,7 +342,8 @@ func safeConstantArgV2(pass *analysis.Pass, ce *ast.CallExpr, jf jsonFunc, t typ
 // returned instead.
 //
 // For encoding/json, multi-value arguments are not expanded for backwards
-// compatibility, the tuple type is checked as is (and considered unsafe).
+// compatibility (except for method expressions), the tuple type is checked as
+// is (and considered unsafe).
 func callArgTypes(pass *analysis.Pass, ce *ast.CallExpr, expandTuple bool) []types.Type {
 	if expandTuple && len(ce.Args) == 1 {
 		if tuple, ok := pass.TypesInfo.TypeOf(ce.Args[0]).(*types.Tuple); ok {
@@ -320,32 +366,55 @@ func callArgTypes(pass *analysis.Pass, ce *ast.CallExpr, expandTuple bool) []typ
 // JSON encoding function.
 type safeState struct {
 	v2 bool // apply the rules of encoding/json/v2.
+	// compat is set for the first pass for encoding/json (see jsonSafeArg).
+	// Recursive types, marshaler methods with a pointer receiver, embedded
+	// structs of unexported types and the fields promoted from them are not
+	// reported. Nevertheless, such a method is still called instead of
+	// checking the type and such a field may still hide other fields.
+	compat bool
 
-	// versions is the set of versions of encoding/json/v2, which encode the
-	// type currently being checked: a field of a struct is not encoded by
-	// all versions (see fieldV2), a type is therefore not reached by every
-	// version the same way. For encoding/json, versions is always empty.
+	// versions is the set of versions of encoding/json/v2 (or of
+	// encoding/json, see versionsV1), which encode the type currently being
+	// checked: a field of a struct is not encoded by all versions (see
+	// fieldV1 and fieldV2), a type is therefore not reached by every
+	// version the same way.
 	versions goVersions
 	// inProgress contains the named types and structs, which are currently
 	// being checked.
-	inProgress map[types.Type]bool
+	inProgress map[inProgressKey]bool
 	// results contains the results of the named types and structs, which
 	// have been checked already.
 	results map[safeResultKey]error
 }
 
+// inProgressKey identifies a named type or a struct, which is currently being
+// checked.
+type inProgressKey struct {
+	t types.Type
+	// addr is set, if the value can be addressed and safeState.compat is set.
+	// Otherwise, reaching a type again is an error, independent of whether the
+	// value can be addressed.
+	addr bool
+}
+
 // safeResultKey identifies the result of checking a named type or a struct,
-// which is encoded by the given versions of encoding/json/v2.
+// which is encoded by the given versions of encoding/json or
+// encoding/json/v2.
 type safeResultKey struct {
 	t        types.Type
 	versions goVersions
+	// addr is set, if the value can be addressed. encoding/json calls
+	// marshaler methods declared on *T only for such values. For
+	// encoding/json/v2, addr is always false.
+	addr bool
 }
 
 func newSafeState(v2 bool) *safeState {
 	st := &safeState{
 		v2:         v2,
-		inProgress: map[types.Type]bool{},
+		inProgress: map[inProgressKey]bool{},
 		results:    map[safeResultKey]error{},
+		versions:   allVersionsV1,
 	}
 	if v2 {
 		st.versions = allVersions
@@ -353,27 +422,69 @@ func newSafeState(v2 bool) *safeState {
 	return st
 }
 
-// jsonSafe checks, if encoding a value of type t to JSON can fail. If
-// st.v2 is true, the rules of encoding/json/v2 are applied.
+// jsonSafeArg checks, if encoding an argument of type t (or a pointer to it, if
+// addr is true) to JSON can fail, see jsonSafe for the returned error.
+// noExported is true, if t is a struct without exported fields and the
+// report-no-exported flag is set.
 //
-// The returned error is nil (safe), an unsupported error (encoding fails for
-// all values of type t) or any other error (unsafe, encoding fails for some
-// values of type t).
-func (e *errchkjson) jsonSafe(t types.Type, level int, st *safeState) (err error) {
-	if st.inProgress[t] {
+// For encoding/json, only the first unsafe or unsupported field of a struct is
+// reported. Recursive types, marshaler methods with a pointer receiver,
+// embedded structs of unexported types with a JSON name and fields promoted
+// from embedded structs of unexported types have not been reported in the past.
+// For backwards compatibility, they must not prevent findings for later fields.
+// Therefore, they are only reported by a second pass, if the type is safe
+// otherwise. An embedded struct of an unexported type with an error in its
+// struct tag is an exception, it is considered by both passes. If the first pass only finds a
+// type, which is unsupported by some versions of encoding/json, the second
+// pass may still find a type, which is unsupported by all versions.
+func (e *errchkjson) jsonSafeArg(t types.Type, addr bool, v2 bool) (err error, noExported bool) {
+	st := newSafeState(v2)
+	st.compat = !v2
+	err = e.jsonSafe(t, 0, addr, st)
+	_, noExported = err.(noexported)
+	if !v2 && (err == nil || noExported || isDemoted(err)) {
+		fullErr := e.jsonSafe(t, 0, addr, newSafeState(v2))
+		if isUnsupported(fullErr) || (fullErr != nil && !isDemoted(err)) {
+			err = fullErr
+		}
+	}
+	return err, noExported
+}
+
+// jsonSafe checks, if encoding a value of type t to JSON can fail. If
+// st.v2 is true, the rules of encoding/json/v2 are applied. The addr parameter
+// indicates whether the value being checked can be addressed.
+//
+// The returned error is nil (safe), an unsupported error (the type or a type it
+// contains can not be encoded by any of the versions in st.versions) or any
+// other error (unsafe, encoding may fail). An unsupported type is reported, even
+// if encoding succeeds for some values (e.g. nil or empty ones). With st.compat,
+// nil does not mean that the type is safe, because not everything is reported
+// (see safeState).
+func (e *errchkjson) jsonSafe(t types.Type, level int, addr bool, st *safeState) (err error) {
+	// encoding/json/v2 always calls marshaler methods with a pointer receiver,
+	// the addressability of a value is therefore only relevant for
+	// encoding/json.
+	addr = addr && !st.v2
+	// With st.compat, a type in progress is skipped when it is reached again.
+	// This is only valid, if its addressability is the same, because it
+	// determines, which marshaler methods are called instead of checking the
+	// fields.
+	progressKey := inProgressKey{t: t, addr: addr && st.compat}
+	if st.inProgress[progressKey] {
 		// A type, which is currently being checked, is recursive (e.g.
 		// `type Node struct{ Next *Node }` or `type Tree map[string]Tree`).
-		// encoding/json/v2 fails for cyclic values and values exceeding the
-		// maximum nesting depth. For encoding/json, recursive types are
-		// considered safe for backwards compatibility (see
+		// Encoding fails for cyclic values and for values exceeding the
+		// maximum nesting depth. For encoding/json not based on
+		// encoding/json/v2, the latter only applies to indented output (see
 		// https://github.com/breml/errchkjson/issues/94).
-		if st.v2 {
-			return fmt.Errorf("unsafe recursive type `%s` found", t.String())
+		if st.compat {
+			return nil
 		}
-		return nil
+		return fmt.Errorf("unsafe recursive type `%s` found", t.String())
 	}
-	key := safeResultKey{t: t, versions: st.versions}
-	if res, ok := st.results[key]; ok {
+	resultKey := safeResultKey{t: t, versions: st.versions, addr: addr}
+	if res, ok := st.results[resultKey]; ok {
 		return res
 	}
 	// Named types may be recursive without a struct being involved (e.g.
@@ -381,9 +492,9 @@ func (e *errchkjson) jsonSafe(t types.Type, level int, st *safeState) (err error
 	_, isNamed := types.Unalias(t).(*types.Named)
 	_, isStruct := t.Underlying().(*types.Struct)
 	if isNamed || isStruct {
-		st.inProgress[t] = true
+		st.inProgress[progressKey] = true
 		defer func() {
-			delete(st.inProgress, t)
+			delete(st.inProgress, progressKey)
 			// A type is checked only once (for the same versions),
 			// otherwise the check takes exponential time for types
 			// referencing each other.
@@ -395,12 +506,26 @@ func (e *errchkjson) jsonSafe(t types.Type, level int, st *safeState) (err error
 			// types in progress are checked completely on their own and are
 			// encoded by the same versions, and a recursive type is never
 			// safe for encoding/json/v2. For encoding/json, the check stops
-			// at the first error.
-			st.results[key] = err
+			// at the first error, unless it is an unsupported type, which is
+			// only encoded by some versions (see jsonSafeStruct). In the first pass, the types in progress
+			// are checked separately for values, which can be addressed, and
+			// values, which can not. In the second pass, a recursive type is
+			// never safe (see jsonSafeArg).
+			st.results[resultKey] = err
 		}()
 	}
 
+	// encoding/json/v2 always calls marshaler methods with a pointer receiver,
+	// even if the value is not addressable.
 	if implementsMarshaler(t, st.v2) {
+		return fmt.Errorf("unsafe type `%s` found", t.String())
+	}
+	// encoding/json calls them only for addressable values (see
+	// https://github.com/breml/errchkjson/issues/92).
+	if addr && implementsMarshaler(t, true) {
+		if st.compat {
+			return nil
+		}
 		return fmt.Errorf("unsafe type `%s` found", t.String())
 	}
 
@@ -443,32 +568,36 @@ func (e *errchkjson) jsonSafe(t types.Type, level int, st *safeState) (err error
 			// element type.
 			return nil
 		}
-		return e.jsonSafe(ut.Elem(), level+1, st)
+		// The elements of an array can be addressed if the array can be.
+		return e.jsonSafe(ut.Elem(), level+1, addr, st)
 
 	case *types.Slice:
 		// nil and empty slices are encoded without considering the element
 		// type. Nevertheless, an unsupported element type is reported as
 		// unsupported, because such a slice is expected to contain elements
-		// at some point, which then fails at runtime.
-		return e.jsonSafe(ut.Elem(), level+1, st)
+		// at some point, which then fails at runtime. The elements of a
+		// slice can always be addressed.
+		return e.jsonSafe(ut.Elem(), level+1, true, st)
 
 	case *types.Struct:
 		if st.v2 {
 			return e.jsonSafeStructV2(t, ut, level, st)
 		}
-		return e.jsonSafeStruct(ut, level, st)
+		return e.jsonSafeStruct(t, ut, level, addr, st)
 
 	case *types.Pointer:
 		// A nil pointer is encoded as null. As for slices, an unsupported
 		// type behind a pointer is reported as unsupported nevertheless.
-		return e.jsonSafe(ut.Elem(), level+1, st)
+		// The pointed to value can be addressed.
+		return e.jsonSafe(ut.Elem(), level+1, true, st)
 
 	case *types.Map:
 		// nil and empty maps are encoded without considering the key type
 		// (as of Go 1.27 for encoding/json) and the element type. As for
 		// slices, unsupported key or element types are reported as
-		// unsupported nevertheless.
-		return combineErrors(jsonSafeMapKey(ut.Key(), st.v2), e.jsonSafe(ut.Elem(), level+1, st))
+		// unsupported nevertheless. Map keys and values can not be
+		// addressed.
+		return combineErrors(jsonSafeMapKey(ut.Key(), st.v2), e.jsonSafe(ut.Elem(), level+1, false, st))
 
 	case *types.Chan, *types.Signature:
 		// Types that are not supported for encoding to json:
@@ -480,22 +609,67 @@ func (e *errchkjson) jsonSafe(t types.Type, level int, st *safeState) (err error
 	}
 }
 
-// jsonSafeStruct checks the struct ut according to the rules of encoding/json.
-func (e *errchkjson) jsonSafeStruct(ut *types.Struct, level int, st *safeState) error {
-	exported := 0
-	for i := range ut.NumFields() {
-		err := e.jsonSafeField(ut, i, level, st)
-		if err == nil {
-			if ut.Field(i).Exported() && !ignoredField(ut, i) {
-				exported++
-			}
+// jsonSafeStruct checks the struct ut (the underlying type of t) according to
+// the rules of encoding/json. For backwards compatibility, the check stops at
+// the first unsafe or unsupported field.
+//
+// A field is not encoded by all versions of encoding/json (see versionsV1). The
+// encoding of the struct only always fails (unsupported), if it fails for every
+// version. An unsupported type, which is only encoded by some versions, is
+// therefore unsafe and does not stop the check, because a later field may still
+// be unsupported for the other versions.
+func (e *errchkjson) jsonSafeStruct(t types.Type, ut *types.Struct, level int, addr bool, st *safeState) error {
+	var partial error          // first unsupported type, which is only encoded by some versions.
+	var firstUnsupported error // first unsupported field.
+	var rejected goVersions    // versions, for which the encoding always fails.
+	for _, f := range collectFieldsV1(t, ut) {
+		if st.compat && f.unexported {
 			continue
 		}
-		// For backwards compatibility, the check stops at the first unsafe
-		// or unsupported field.
-		return err
+		var err error
+		encodedBy := f.encodedBy & st.versions
+		if encodedBy != 0 {
+			// The zero value of a field with the `omitzero` option is
+			// omitted without encoding it (as of Go 1.24) and fields
+			// promoted from a nil embedded pointer are skipped.
+			// Nevertheless, an unsupported type is reported as
+			// unsupported (see the handling of slices).
+			outerVersions := st.versions
+			st.versions = encodedBy
+			err = e.jsonSafe(f.field.Type(), level+1, addr || f.viaPtr, st)
+			st.versions = outerVersions
+		}
+		if isUnsupported(err) {
+			if firstUnsupported == nil {
+				firstUnsupported = err
+			}
+			rejected |= encodedBy
+			if rejected == st.versions {
+				return firstUnsupported
+			}
+			err = demoteUnsupported(err)
+		} else if f.tagErr != nil {
+			err = f.tagErr
+		}
+		switch {
+		case err == nil || partial != nil:
+			// Only a field, which is unsupported, takes precedence over
+			// a type, which is unsupported by some versions.
+		case isDemoted(err):
+			partial = err
+		default:
+			return err
+		}
 	}
-	if e.reportNoExported && level == 0 && exported == 0 {
+	if partial != nil {
+		return partial
+	}
+	if st.compat && e.reportNoExported && level == 0 {
+		for i := range ut.NumFields() {
+			if ut.Field(i).Exported() && !ignoredField(ut, i) {
+				return nil
+			}
+		}
 		return newNoexportedError(fmt.Errorf("struct does not export any field"))
 	}
 	return nil
@@ -507,52 +681,311 @@ func ignoredField(ut *types.Struct, i int) bool {
 	return reflect.StructTag(ut.Tag(i)).Get("json") == "-"
 }
 
-// jsonSafeField checks the i-th field of the struct ut according to the rules
-// of encoding/json.
-func (e *errchkjson) jsonSafeField(ut *types.Struct, i int, level int, st *safeState) error {
+// fieldV1 is a field of a struct, which is considered for encoding by
+// encoding/json.
+type fieldV1 struct {
+	field   *types.Var
+	path    []int // index path of the field, starting at the checked struct.
+	name    string
+	hasName bool // the JSON object name is given in the json struct tag.
+	viaPtr  bool // the field is promoted from an embedded pointer and can therefore be addressed.
+	// unexported is set for embedded structs of unexported types and the
+	// fields promoted from them. An embedded struct with an error in its
+	// struct tag is an exception, it is considered by both passes (see
+	// jsonSafeArg).
+	unexported bool
+	// embedded is set, if the fields of the struct are promoted instead of
+	// encoding the field itself.
+	embedded bool
+	// fallback is set, if the entries of the map (or the jsontext.Value) are
+	// encoded as additional JSON object members.
+	fallback bool
+	// encodedBy is the set of versions of encoding/json, which encode the
+	// field. A version does not encode a field, which is ignored, embedded or
+	// hidden by an other field.
+	encodedBy goVersions
+	tagErr    error // error in the struct tag, reported even if the field is hidden.
+}
+
+// collectFieldsV1 collects the fields of the struct ut (the underlying type of
+// t) like the versions of encoding/json do and returns them in the order of
+// their definition. A field is only returned once, with all the versions, which
+// encode it.
+func collectFieldsV1(t types.Type, ut *types.Struct) []fieldV1 {
+	var fields []fieldV1
+	for _, version := range versionsV1 {
+		for _, f := range collectVersionFieldsV1(t, ut, version) {
+			i, found := slices.BinarySearchFunc(fields, f.path, func(f fieldV1, path []int) int {
+				return slices.Compare(f.path, path)
+			})
+			if found {
+				fields[i].encodedBy |= f.encodedBy
+				continue
+			}
+			fields = slices.Insert(fields, i, f)
+		}
+	}
+	return fields
+}
+
+// collectVersionFieldsV1 collects the fields of the struct ut (the underlying
+// type of t) like the given version of encoding/json does.
+//
+// The fields of embedded structs are promoted, the embedded structs themselves
+// are not encoded and their marshaler methods are not called. As for
+// encoding/json/v2 (see collectFieldsV2), the fields are collected with a
+// breadth-first search and an embedded struct, which has been visited already,
+// is not visited again.
+func collectVersionFieldsV1(t types.Type, ut *types.Struct, version goVersions) []fieldV1 {
+	type embeddedV1 struct {
+		ut            *types.Struct
+		path          []int
+		viaPtr        bool
+		unexported    bool
+		visitChildren bool
+	}
+
+	var fields, fallbacks []fieldV1
+	queue := []embeddedV1{{ut: ut, visitChildren: true}}
+	var seen typeutil.Map
+	seen.Set(t, true)
+	for qi := 0; qi < len(queue); qi++ {
+		qe := queue[qi]
+		for i := range qe.ut.NumFields() {
+			f := newFieldV1(qe.ut, i, version)
+			if f == nil {
+				continue
+			}
+			f.path = append(slices.Clip(qe.path), i)
+			f.viaPtr = qe.viaPtr
+			f.unexported = f.unexported || qe.unexported
+
+			switch {
+			case f.embedded:
+				tf := indirectType(f.field.Type())
+				if qe.visitChildren {
+					queue = append(queue, embeddedV1{
+						ut:            tf.Underlying().(*types.Struct),
+						path:          f.path,
+						viaPtr:        f.viaPtr || tf != f.field.Type(),
+						unexported:    f.unexported,
+						visitChildren: seen.At(tf) == nil,
+					})
+				}
+				seen.Set(tf, true)
+			case f.fallback:
+				fallbacks = append(fallbacks, *f)
+			default:
+				fields = append(fields, *f)
+			}
+		}
+	}
+
+	dominant := dominantFields(fields, func(f fieldV1) (string, int, bool) {
+		return f.name, len(f.path), f.hasName
+	})
+	for i := range fields {
+		if dominant[i] {
+			fields[i].encodedBy = version
+		}
+	}
+	// Only the fallback, which exists alone at the shallowest depth, is encoded
+	// (see structFieldsV2.encodedFields).
+	if n := len(fallbacks); n == 1 || (n > 1 && len(fallbacks[0].path) != len(fallbacks[1].path)) {
+		fallbacks[0].encodedBy = version
+	}
+	return append(fields, fallbacks...)
+}
+
+// newFieldV1 returns the i-th field of the struct ut or nil, if the field is
+// ignored by the given version of encoding/json.
+//
+// Other than encoding/json/v2, encoding/json does not reject invalid struct
+// definitions. Depending on the version, invalid fields are ignored or encoded
+// as regular field instead.
+func newFieldV1(ut *types.Struct, i int, version goVersions) *fieldV1 {
 	field := ut.Field(i)
+	// Unexported fields are ignored, except for embedded structs of
+	// unexported types, because they may have exported fields (see
+	// https://github.com/breml/errchkjson/issues/93).
+	if ignoredField(ut, i) || (!field.Exported() && (!field.Embedded() || !isStruct(field.Type()))) {
+		return nil
+	}
+
 	tag := reflect.StructTag(ut.Tag(i)).Get("json")
-	if tag == "-" {
-		// Fields omitted in json can be ignored
+	name, hasName, options := parseJSONTagV1(tag, version)
+	if !hasName {
+		name = field.Name()
+	}
+	// Other than for embedded fields, the type of a field with an option to
+	// embed it may be a pointer to a pointer or a named pointer type, which
+	// can not be embedded.
+	_, canEmbed := indirectType(field.Type()).Underlying().(*types.Struct)
+	f := &fieldV1{
+		field:    field,
+		name:     name,
+		hasName:  hasName,
+		embedded: field.Embedded() && !hasName && canEmbed,
+		tagErr:   formatOptionErrorV1(field, tag),
+	}
+	f.unexported = !field.Exported() && f.tagErr == nil
+
+	switch {
+	case version == go126 && (options["inline"] || options["unknown"]):
+		// A field with a JSON name can not be embedded and is ignored. The
+		// same applies to structs with the `unknown` option and to types,
+		// which can not be embedded.
+		f.embedded = canEmbed
+		f.fallback = isFallbackV1(field.Type())
+		if f.hasName || (f.embedded && options["unknown"]) || (!f.embedded && !f.fallback) {
+			return nil
+		}
+	case version == go127 && options["embed"] && !f.hasName:
+		// Types, which can not be embedded, are encoded as regular field.
+		f.embedded = canEmbed
+		f.fallback = isFallbackV1(field.Type())
+	}
+
+	// Embedded structs of unexported types with a JSON name are not encoded by
+	// the versions based on encoding/json/v2, if the type has marshal or
+	// unmarshal methods (or the method IsZero in combination with the
+	// `omitzero` option), because these methods can not be called.
+	if version != legacyV1 && !field.Exported() && !f.embedded && unexportedMethodsV2(field.Type(), options["omitzero"]) {
+		return nil
+	}
+	return f
+}
+
+// isValidNameV1 reports, if the JSON object name in a json struct tag is valid
+// for encoding/json up to Go 1.26. Such a name is valid for all Go versions.
+func isValidNameV1(name string) bool {
+	for _, r := range name {
+		if !strings.ContainsRune("!#$%&()*+-./:;<=>?@[]^_{|}~ ", r) && !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// formatOptionErrorV1 returns an error, if the json struct tag of the field
+// contains a `format` option, which is rejected by encoding/json.
+//
+// Since Go 1.27, the option is rejected for all types, because support for it
+// was removed (see https://go.dev/issue/79071). A `format` option without a
+// valid value and a `format` option on an embedded struct without JSON name or
+// on a field, which is not encoded because of its methods, are ignored.
+func formatOptionErrorV1(field *types.Var, tag string) error {
+	option, ok := formatOptionWithValue(tag)
+	if !ok {
 		return nil
 	}
 	name, options := parseJSONTag(tag)
-	if !field.Exported() {
-		// Since Go 1.27, encoding/json rejects the `format` option on
-		// embedded structs of unexported types with a JSON name, unless the
-		// methods of the type prevent the field from being encoded.
-		// Otherwise, unexported fields are ignored.
-		option, hasFormat := formatOptionWithValue(tag)
-		if field.Embedded() && hasFormat && name != "" && isStruct(field.Type()) && !unexportedMethodsV2(field.Type(), slices.Contains(options, "omitzero")) {
-			return fmt.Errorf("unsafe struct tag option `%s` on field `%s` found", option, field.Name())
-		}
+	if field.Embedded() && name == "" && isStruct(field.Type()) {
 		return nil
 	}
+	if !field.Exported() && unexportedMethodsV2(field.Type(), slices.Contains(options, "omitzero")) {
+		return nil
+	}
+	return fmt.Errorf("unsafe struct tag option `%s` on field `%s` found", option, field.Name())
+}
 
-	// Since Go 1.27, the `format` option is rejected by encoding/json for all
-	// types, because support for it was removed (see
-	// https://go.dev/issue/79071). A `format` option without a valid value
-	// and a `format` option on an embedded struct without JSON name are
-	// ignored.
-	var tagErr error
-	implicitEmbed := field.Embedded() && name == "" && isStruct(field.Type())
-	if option, ok := formatOptionWithValue(tag); !implicitEmbed && ok {
-		tagErr = fmt.Errorf("unsafe struct tag option `%s` on field `%s` found", option, field.Name())
+// isFallbackV1 reports, if a field of type t can be embedded as fallback (a map
+// with string key or a jsontext.Value, or a pointer to one of them).
+func isFallbackV1(t types.Type) bool {
+	t = indirectType(t)
+	if isJSONTextValue(t) {
+		return true
+	}
+	m, ok := t.Underlying().(*types.Map)
+	if !ok {
+		return false
+	}
+	b, ok := m.Key().Underlying().(*types.Basic)
+	return ok && b.Info()&types.IsString > 0 && !implementsJSONMethods(m.Key())
+}
+
+// parseJSONTagV1 parses a json struct tag like the given version of
+// encoding/json does. If the tag does not contain a JSON object name, which is
+// valid for this version, hasName is false. The options are only returned for the versions based on encoding/json/v2, which continue parsing
+// after malformed names and options.
+func parseJSONTagV1(tag string, version goVersions) (name string, hasName bool, options map[string]bool) {
+	if version == legacyV1 {
+		name, _ := parseJSONTag(tag)
+		return name, name != "" && isValidNameV1(name), nil
 	}
 
-	// The zero value of a field with the `omitzero` option is omitted
-	// without encoding it (as of Go 1.24). Nevertheless, an unsupported type
-	// is reported as unsupported, because the field is expected to contain
-	// a non-zero value at some point.
-	err := e.jsonSafe(field.Type(), level+1, st)
-	if isUnsupported(err) {
-		// An unsupported type takes precedence over an unsafe struct tag.
-		return err
+	// As of Go 1.27, only the value of the `format` option may be quoted.
+	consume := func(allowQuoted bool) (value string, n int, ok bool) {
+		if !allowQuoted && version != go126 && strings.HasPrefix(tag, "'") {
+			if n = strings.IndexByte(tag, ','); n < 0 {
+				n = len(tag)
+			}
+			return "", n, false
+		}
+		return consumeTagOptionValue(tag)
 	}
-	if tagErr != nil {
-		return tagErr
+
+	if tag != "" && tag[0] != ',' {
+		n := strings.IndexAny(tag, ",\\'\"`")
+		switch {
+		case n < 0:
+			n = len(tag)
+			name, hasName = tag, true
+		case tag[n] == ',':
+			name, hasName = tag[:n], true
+		default:
+			// A quoted or malformed name. Of a malformed name starting
+			// with a letter, only the leading identifier is used.
+			name, n, hasName = consume(false)
+		}
+		name = string([]rune(name)) // replace invalid UTF-8
+		tag = tag[n:]
 	}
-	return err
+
+	options = map[string]bool{}
+	for tag != "" {
+		tag = strings.TrimPrefix(tag, ",")
+		option, n, _ := consume(false)
+		tag = tag[n:]
+		if value, ok := strings.CutPrefix(tag, ":"); ok && (option == "case" || option == "format") {
+			tag = value
+			// A malformed value is parsed as an option. As of Go 1.27,
+			// the same applies to an empty value.
+			if value, n, ok := consume(option == "format"); ok && (value != "" || version == go126 || option == "case") {
+				tag = tag[n:]
+			}
+		}
+		options[option] = true
+	}
+	return name, hasName, options
+}
+
+// dominantFields reports for each of the fields, if it is not hidden by an
+// other field. If multiple fields have the same JSON object name, only the
+// field, which exists alone at the shallowest depth or is uniquely tagged with
+// a JSON name, is encoded. Otherwise, none of these fields is encoded.
+//
+// The function info returns the JSON object name of a field, its depth and if
+// the name is given in the json struct tag.
+func dominantFields[F any](fields []F, info func(F) (name string, depth int, hasName bool)) []bool {
+	byName := map[string][]int{}
+	for i, f := range fields {
+		name, _, _ := info(f)
+		byName[name] = append(byName[name], i)
+	}
+	compare := func(x, y int) int {
+		_, xDepth, xHasName := info(fields[x])
+		_, yDepth, yHasName := info(fields[y])
+		return cmp.Or(cmp.Compare(xDepth, yDepth), boolCompare(!xHasName, !yHasName))
+	}
+	dominant := make([]bool, len(fields))
+	for _, fs := range byName {
+		slices.SortStableFunc(fs, compare)
+		if len(fs) == 1 || compare(fs[0], fs[1]) != 0 {
+			dominant[fs[0]] = true
+		}
+	}
+	return dominant
 }
 
 // fieldV2 is a field of a struct, which is considered for encoding by
@@ -643,7 +1076,7 @@ func (e *errchkjson) jsonSafeStructV2(t types.Type, ut *types.Struct, level int,
 		// encode the field.
 		outerVersions := st.versions
 		st.versions &= encodedBy[f.field]
-		err := e.jsonSafe(f.field.Type(), level+1, st)
+		err := e.jsonSafe(f.field.Type(), level+1, false, st)
 		st.versions = outerVersions
 		typeErrs[f.field] = err
 		return err
@@ -811,29 +1244,13 @@ func collectFieldsV2(t types.Type, ut *types.Struct, version goVersions) structF
 	return c
 }
 
-// encodedFields returns the fields, which are encoded. If multiple fields
-// have the same JSON object name, only the field, which exists alone at the
-// shallowest depth or is uniquely tagged with a JSON name, is encoded.
-// Otherwise, none of these fields is encoded. Of the embedded maps and
-// jsontext.Value, only the one, which exists alone at the shallowest depth, is
-// encoded.
+// encodedFields returns the fields, which are encoded (see dominantFields). Of
+// the embedded maps and jsontext.Value, only the one, which exists alone at the
+// shallowest depth, is encoded.
 func (c structFieldsV2) encodedFields() []fieldV2 {
-	byName := map[string][]int{}
-	for i, f := range c.fields {
-		byName[f.name] = append(byName[f.name], i)
-	}
-	dominant := make([]bool, len(c.fields))
-	for _, fs := range byName {
-		slices.SortStableFunc(fs, func(x, y int) int {
-			return cmp.Or(
-				cmp.Compare(len(c.fields[x].path), len(c.fields[y].path)),
-				boolCompare(!c.fields[x].hasName, !c.fields[y].hasName))
-		})
-		first := c.fields[fs[0]]
-		if len(fs) == 1 || len(first.path) != len(c.fields[fs[1]].path) || first.hasName != c.fields[fs[1]].hasName {
-			dominant[fs[0]] = true
-		}
-	}
+	dominant := dominantFields(c.fields, func(f fieldV2) (string, int, bool) {
+		return f.name, len(f.path), f.hasName
+	})
 	var encoded []fieldV2
 	for i, f := range c.fields {
 		if dominant[i] {
@@ -1113,10 +1530,17 @@ func (d demotedError) Error() string {
 	return d.err.Error()
 }
 
+// isDemoted reports, if err is an unsupported error, which has been turned into
+// an unsafe error.
+func isDemoted(err error) bool {
+	_, ok := err.(demotedError)
+	return ok
+}
+
 // demoteUnsupported turns an unsupported error into an unsafe error. It is
 // used, where the encoding of a type may be changed (e.g. by encoder options)
-// or depends on the version of encoding/json/v2. The versions of a version
-// specific struct definition error are removed as well.
+// or depends on the version of encoding/json or encoding/json/v2. The versions
+// of a version specific struct definition error are removed as well.
 func demoteUnsupported(err error) error {
 	if isUnsupported(err) {
 		return demotedError{err: err}
@@ -1127,14 +1551,24 @@ func demoteUnsupported(err error) error {
 	return err
 }
 
-// goVersions is a set of versions of encoding/json/v2.
+// goVersions is a set of versions of encoding/json/v2 or encoding/json.
 type goVersions uint8
 
 const (
 	go126       goVersions = 1 << iota // encoding/json/v2 of Go 1.26 (GOEXPERIMENT=jsonv2).
 	go127                              // encoding/json/v2 as of Go 1.27.
-	allVersions = go126 | go127
+	allVersions            = go126 | go127
+
+	// legacyV1 is encoding/json, if it is not based on encoding/json/v2 (by
+	// default up to Go 1.26, with GOEXPERIMENT=nojsonv2 as of Go 1.27).
+	legacyV1      goVersions = 1 << 2
+	allVersionsV1            = legacyV1 | allVersions
 )
+
+// versionsV1 contains the versions of encoding/json. For encoding/json, go126
+// and go127 are the versions based on encoding/json/v2: Go 1.26 with
+// GOEXPERIMENT=jsonv2 and, by default, as of Go 1.27.
+var versionsV1 = []goVersions{legacyV1, go126, go127}
 
 // versionError is an unsafe error for a struct definition, which is rejected
 // by the given versions of encoding/json/v2 (for all values).
@@ -1646,14 +2080,14 @@ func isNamedType(t types.Type, pkgPath string, name string) bool {
 // implementsMarshaler reports, if t implements one of the interfaces, which
 // allow a type to customize its JSON encoding (and therefore may return an error).
 //
-// If v2 is true, the method set of *t is considered as well, because
-// encoding/json/v2 always calls marshal methods with a pointer receiver, even
-// if the value is not addressable.
-func implementsMarshaler(t types.Type, v2 bool) bool {
+// If ptrMethods is true, the method set of *t is considered as well. These
+// methods are always called by encoding/json/v2, while encoding/json only calls
+// them for addressable values.
+func implementsMarshaler(t types.Type, ptrMethods bool) bool {
 	if implementsMarshalerMethodSet(t) {
 		return true
 	}
-	if !v2 {
+	if !ptrMethods {
 		return false
 	}
 	switch t.Underlying().(type) {
@@ -1698,33 +2132,6 @@ func implementsIsZero(t types.Type) bool {
 	}, nil)
 	isZeroer.Complete()
 	return types.Implements(t, isZeroer) || types.Implements(types.NewPointer(t), isZeroer)
-}
-
-func (e *errchkjson) inspectArgs(pass *analysis.Pass, args []ast.Expr) {
-	for _, a := range args {
-		ast.Inspect(a, func(n ast.Node) bool {
-			if n == nil {
-				return true
-			}
-
-			ce, ok := n.(*ast.CallExpr)
-			if !ok {
-				return false
-			}
-
-			fn, _ := typeutil.Callee(pass.TypesInfo, ce).(*types.Func)
-			if fn == nil {
-				return true
-			}
-
-			if jf, ok := jsonFuncs[fn.FullName()]; ok {
-				e.handleJSONMarshal(pass, ce, fn.FullName(), jf, functionArgument)
-			} else {
-				e.inspectArgs(pass, ce.Args)
-			}
-			return false
-		})
-	}
 }
 
 // Construct *types.Interface for interface encoding.TextMarshaler
