@@ -366,10 +366,11 @@ func callArgTypes(pass *analysis.Pass, ce *ast.CallExpr, expandTuple bool) []typ
 // JSON encoding function.
 type safeState struct {
 	v2 bool // apply the rules of encoding/json/v2.
-	// compat restricts the checks for encoding/json to the ones, which do
-	// not depend on recursive types, on marshaler methods with a pointer
-	// receiver and on fields promoted from embedded structs of unexported
-	// types (see jsonSafeArg).
+	// compat is set for the first pass for encoding/json (see jsonSafeArg).
+	// Recursive types, marshaler methods with a pointer receiver, embedded
+	// structs of unexported types and the fields promoted from them are not
+	// reported. Nevertheless, such a method is still called instead of
+	// checking the type and such a field may still hide other fields.
 	compat bool
 
 	// versions is the set of versions of encoding/json/v2 (or of
@@ -427,11 +428,13 @@ func newSafeState(v2 bool) *safeState {
 // report-no-exported flag is set.
 //
 // For encoding/json, only the first unsafe or unsupported field of a struct is
-// reported. Recursive types, marshaler methods with a pointer receiver and
-// fields promoted from embedded structs of unexported types have not been
-// considered unsafe in the past. For backwards compatibility, they must not
-// hide findings for later fields. Therefore, they are only considered in a
-// second pass, if the type is safe otherwise. If the first pass only finds a
+// reported. Recursive types, marshaler methods with a pointer receiver,
+// embedded structs of unexported types with a JSON name and fields promoted
+// from embedded structs of unexported types have not been reported in the past.
+// For backwards compatibility, they must not prevent findings for later fields.
+// Therefore, they are only reported by a second pass, if the type is safe
+// otherwise. An embedded struct of an unexported type with an error in its
+// struct tag is an exception, it is considered by both passes. If the first pass only finds a
 // type, which is unsupported by some versions of encoding/json, the second
 // pass may still find a type, which is unsupported by all versions.
 func (e *errchkjson) jsonSafeArg(t types.Type, addr bool, v2 bool) (err error, noExported bool) {
@@ -452,9 +455,12 @@ func (e *errchkjson) jsonSafeArg(t types.Type, addr bool, v2 bool) (err error, n
 // st.v2 is true, the rules of encoding/json/v2 are applied. The addr parameter
 // indicates whether the value being checked can be addressed.
 //
-// The returned error is nil (safe), an unsupported error (encoding fails for
-// all values of type t) or any other error (unsafe, encoding fails for some
-// values of type t).
+// The returned error is nil (safe), an unsupported error (the type or a type it
+// contains can not be encoded by any of the versions in st.versions) or any
+// other error (unsafe, encoding may fail). An unsupported type is reported, even
+// if encoding succeeds for some values (e.g. nil or empty ones). With st.compat,
+// nil does not mean that the type is safe, because not everything is reported
+// (see safeState).
 func (e *errchkjson) jsonSafe(t types.Type, level int, addr bool, st *safeState) (err error) {
 	// encoding/json/v2 always calls marshaler methods with a pointer receiver,
 	// the addressability of a value is therefore only relevant for
@@ -468,8 +474,9 @@ func (e *errchkjson) jsonSafe(t types.Type, level int, addr bool, st *safeState)
 	if st.inProgress[progressKey] {
 		// A type, which is currently being checked, is recursive (e.g.
 		// `type Node struct{ Next *Node }` or `type Tree map[string]Tree`).
-		// Encoding fails for cyclic values and (for encoding/json as of
-		// Go 1.27) for values exceeding the maximum nesting depth (see
+		// Encoding fails for cyclic values and for values exceeding the
+		// maximum nesting depth. For encoding/json not based on
+		// encoding/json/v2, the latter only applies to indented output (see
 		// https://github.com/breml/errchkjson/issues/94).
 		if st.compat {
 			return nil
@@ -840,8 +847,9 @@ func newFieldV1(ut *types.Struct, i int, version goVersions) *fieldV1 {
 	}
 
 	// Embedded structs of unexported types with a JSON name are not encoded by
-	// the versions based on encoding/json/v2, if the type has methods, which
-	// would have to be called.
+	// the versions based on encoding/json/v2, if the type has marshal or
+	// unmarshal methods (or the method IsZero in combination with the
+	// `omitzero` option), because these methods can not be called.
 	if version != legacyV1 && !field.Exported() && !f.embedded && unexportedMethodsV2(field.Type(), options["omitzero"]) {
 		return nil
 	}

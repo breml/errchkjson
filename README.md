@@ -89,7 +89,8 @@ Composed types (struct, map, slice, array) are safe, if the type of the value is
 safe. For maps, the key needs to be either an integer type or a string.
 
 For structs, only the fields, which are encoded, are relevant. These are the exported fields, including the
-exported fields promoted from embedded structs (even if the type of the embedded struct is unexported). If multiple
+exported fields promoted from embedded structs (even if the type of the embedded struct is unexported). An embedded
+struct with a JSON name is a field on its own, even if its type is unexported, its fields are not promoted. If multiple
 fields use the same JSON object name, the conflict is resolved using the Go embedding rules (the less nested
 field wins, otherwise a field with an explicit JSON name wins, otherwise all of these fields are ignored).
 Some fields are handled differently depending on the Go version (e.g. because of a JSON name containing quotes or
@@ -115,8 +116,9 @@ otherwise. Values behind pointers (e.g. `json.Marshal(&v)`) and elements of slic
 and map values can not. Struct fields and elements of arrays can be addressed, if the struct or array can be.
 
 Recursive types (e.g. `type Node struct{ Next *Node }` or `type Tree map[string]Tree`), because encoding
-fails for cyclic values and, as of Go 1.27, for values with a nesting depth larger than 10000. A struct
-embedding itself (e.g. `type T struct{ *T }`) is not recursive, because an embedded struct is only visited once.
+fails for cyclic values and for values with a nesting depth larger than 10000 (see [Nesting depth](#nesting-depth)).
+A struct embedding itself without a JSON name (e.g. `type T struct{ *T }`) is not recursive, because an embedded
+struct is only visited once. With a JSON name (e.g. ``type T struct{ *T `json:"t"` }``), it is recursive.
 
 ### Forbidden
 
@@ -138,8 +140,9 @@ and are therefore not forbidden.
 
 For structs, the check stops at the first unsafe or forbidden field. A field, which is only unsafe because some
 Go versions do not encode its forbidden type, does not stop the check for forbidden fields. Recursive types,
-marshaler interfaces implemented with a pointer receiver and fields promoted from embedded structs of unexported
-types are an exception. They are only considered, if the checked type is safe otherwise or if it is only unsafe,
+marshaler interfaces implemented with a pointer receiver, embedded structs of unexported types with a JSON name and
+fields promoted from embedded structs of unexported types are an exception (unless the embedded struct has an unsafe
+`format` option, see [Go 1.27 and later](#go-127-and-later)). They are only considered, if the checked type is safe otherwise or if it is only unsafe,
 because some Go versions do not encode a forbidden type. In the latter case, only forbidden types are reported.
 
 ### Go 1.27 and later
@@ -250,16 +253,21 @@ Further differences:
 Because `MarshalWrite` and `MarshalEncode` may return errors unrelated to the encoded type (e.g. from the
 `io.Writer`), their returned error is never reported as safe to omit, similar to `(*encoding/json.Encoder).Encode`.
 
-## Accepted edge case
+## Nesting depth
 
-For `encoding/json.MarshalIndent`, there is a (pathological) edge case, where this
-function could [return an error](https://cs.opensource.google/go/go/+/refs/tags/go1.18:src/encoding/json/scanner.go;drc=refs%2Ftags%2Fgo1.18;l=181) for an otherwise safe argument, if the argument has
-a nesting depth larger than [`10000`](https://cs.opensource.google/go/go/+/refs/tags/go1.18:src/encoding/json/scanner.go;drc=refs%2Ftags%2Fgo1.18;l=144) (as of Go 1.18).
+Encoding fails for values with a nesting depth larger than `10000`:
 
-As of Go 1.27, this nesting depth limit applies to all functions of `encoding/json`. In addition, encoding
-fails for cyclic values (with all Go versions). Recursive types, which allow such values (e.g.
+* With Go 1.26 (and with `GOEXPERIMENT=nojsonv2` as of Go 1.27), this only applies to `encoding/json.MarshalIndent`
+  (see the [scanner](https://cs.opensource.google/go/go/+/refs/tags/go1.18:src/encoding/json/scanner.go;drc=refs%2Ftags%2Fgo1.18;l=144)
+  of `encoding/json`) and to `(*encoding/json.Encoder).Encode` after a call of `SetIndent`.
+* As of Go 1.27 (and with `GOEXPERIMENT=jsonv2` for Go 1.26), this applies to all functions of `encoding/json`.
+
+In addition, encoding fails for cyclic values (with all Go versions). Recursive types, which allow such values (e.g.
 `type Node struct{ Next *Node }`), are therefore reported as unsafe for `encoding/json` and `encoding/json/v2`
 (see [#94](https://github.com/breml/errchkjson/issues/94)).
+
+As an accepted (pathological) edge case, a type, which exceeds this nesting depth without being recursive, is not
+detected. The types would have to be nested more than 10000 levels deep in the source code.
 
 ## Bugs found during development
 

@@ -73,3 +73,26 @@ jobs:
 
       - name: Test
         run: go test -v -cover ./...
+
+  # TODO: this job can be removed once GOEXPERIMENT=nojsonv2 is no longer supported.
+  nojsonv2-experiment:
+    name: Go stable with GOEXPERIMENT=nojsonv2
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: 0
+      # As of Go 1.27, encoding/json is based on encoding/json/v2 by default.
+      # Run the tests with the original implementation of encoding/json, where
+      # encoding/json/v2 is not available.
+      GOEXPERIMENT: nojsonv2
+
+    steps:
+      - name: Set up Go stable
+        uses: actions/setup-go@v7
+        with:
+          go-version: stable
+
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Test
+        run: go test -v -cover ./...
